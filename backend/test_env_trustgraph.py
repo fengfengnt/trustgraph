@@ -81,15 +81,22 @@ class _Gateway:
         if operation is not None:
             body["operation"] = operation
         label = resource + (f"/{operation}" if operation is not None else "")
-        try:
-            response = httpx.post(
-                f"{self.url}/api/v1/{resource}", json=body, headers=self.headers,
-                timeout=12, trust_env=False,
-            )
-            response.raise_for_status()
-            result = response.json()
-        except (httpx.HTTPError, ValueError):
-            raise WorkspaceError(f"TrustGraph {label} 不可用") from None
+        # The workspace can be registered before Flow subscribes to its request queue.
+        attempts = 3 if label == "flow/list-blueprints" else 1
+        for attempt in range(attempts):
+            try:
+                response = httpx.post(
+                    f"{self.url}/api/v1/{resource}", json=body, headers=self.headers,
+                    timeout=12, trust_env=False,
+                )
+                response.raise_for_status()
+                result = response.json()
+                break
+            except httpx.ReadTimeout:
+                if attempt == attempts - 1:
+                    raise WorkspaceError(f"TrustGraph {label} 超时") from None
+            except (httpx.HTTPError, ValueError):
+                raise WorkspaceError(f"TrustGraph {label} 不可用") from None
         if not isinstance(result, dict) or result.get("error"):
             error = result.get("error") if isinstance(result, dict) else None
             kind = error.get("type") if isinstance(error, dict) else None

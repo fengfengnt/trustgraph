@@ -98,6 +98,23 @@ class TrustGraphWorkspaceTests(unittest.TestCase):
                 self.assertIsNone(self.server.workspace)
                 self.assertEqual(self.server.created_keys, 0)
 
+    def test_waits_for_flow_consumer_to_attach_to_new_workspace(self):
+        from test_env_trustgraph import ensure_workspace
+
+        attempts = []
+
+        def delay_first_read(url, *, json, **kwargs):
+            if url.endswith("/flow") and json["operation"] == "list-blueprints":
+                attempts.append(json["workspace"])
+                if len(attempts) == 1:
+                    raise httpx.ReadTimeout("no flow consumer yet")
+            return self.server.post(url, json=json, **kwargs)
+
+        with patch("httpx.post", side_effect=delay_first_read):
+            self.assertEqual(ensure_workspace(self.lane, self.company).workspace_id, "company-workspace")
+        self.assertEqual(attempts, ["company-workspace", "company-workspace"])
+        self.assertEqual(self.server.created_keys, 1)
+
     def test_reused_fixed_flow_rejects_model_parameter_drift(self):
         from test_env_trustgraph import WorkspaceError, ensure_workspace, probe_workspace
 
