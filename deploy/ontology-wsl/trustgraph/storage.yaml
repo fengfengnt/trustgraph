@@ -1,0 +1,31 @@
+_defaults: &defaults
+  pubsub_backend: rabbitmq
+  rabbitmq_host: rabbitmq
+  concurrency: 1
+_cassandra: &cassandra
+  <<: *defaults
+  cassandra_host: cassandra
+  cassandra_replication_factor: 1
+_qdrant: &qdrant
+  <<: *defaults
+  store_uri: http://qdrant:6333
+  qdrant_replication_factor: 1
+  qdrant_shard_number: 1
+
+processors:
+  - class: trustgraph.query.triples.cassandra.Processor
+    params: {<<: *cassandra, id: triples-query}
+  - class: trustgraph.storage.triples.cassandra.Processor
+    params: {<<: *cassandra, id: triples-write}
+  - class: trustgraph.policy.triples.service.Processor
+    params: {<<: *cassandra, id: triples-policy}
+  - class: trustgraph.query.sparql.Processor
+    params: {<<: *defaults, id: sparql-query}
+  - class: trustgraph.query.doc_embeddings.qdrant.Processor
+    params: {<<: *qdrant, id: doc-embeddings-query}
+  - class: trustgraph.storage.doc_embeddings.qdrant.Processor
+    params: {<<: *qdrant, id: doc-embeddings-write}
+  - class: trustgraph.query.graph_embeddings.qdrant.Processor
+    params: {<<: *qdrant, id: graph-embeddings-query}
+  - class: trustgraph.storage.graph_embeddings.qdrant.Processor
+    params: {<<: *qdrant, id: graph-embeddings-write}

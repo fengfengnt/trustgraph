@@ -1,0 +1,38 @@
+_defaults: &defaults
+  pubsub_backend: rabbitmq
+  rabbitmq_host: rabbitmq
+  cassandra_host: cassandra
+  cassandra_replication_factor: 1
+  concurrency: 1
+
+processors:
+  - class: trustgraph.config.service.Processor
+    params: {<<: *defaults, id: config-svc}
+  - class: trustgraph.iam.service.Processor
+    params: {<<: *defaults, id: iam-svc}
+  - class: trustgraph.flow.service.Processor
+    params: {<<: *defaults, id: flow-svc}
+  - class: trustgraph.librarian.Processor
+    params:
+      <<: *defaults
+      id: librarian
+      object_store_endpoint: garage:3900
+      object_store_region: garage
+  - class: trustgraph.bootstrap.bootstrapper.Processor
+    params:
+      <<: *defaults
+      id: bootstrap
+      initialisers:
+        - class: trustgraph.bootstrap.initialisers.TemplateSeed
+          flag: v1
+          name: template-seed
+          params:
+            config_file: /etc/trustgraph/bootstrap.json
+            overwrite: false
+        - class: trustgraph.bootstrap.initialisers.WorkspaceInit
+          flag: v1
+          name: default-workspace
+          params:
+            workspace: default
+            source: template
+            overwrite: false

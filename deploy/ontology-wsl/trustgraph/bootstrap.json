@@ -1,0 +1,120 @@
+{
+  "parameter-type": {
+    "embeddings-model": {
+      "type": "string",
+      "description": "embeddings-model",
+      "default": "ontology-fixed"
+    },
+    "llm-model": {
+      "type": "string",
+      "description": "llm-model",
+      "default": "ontology-fixed"
+    }
+  },
+  "flow-blueprint": {
+    "pilot": {
+      "description": "企业事实发布与隔离图查询",
+      "blueprint": {},
+      "parameters": {
+        "embeddings-model": {
+          "advanced": true,
+          "description": "Embeddings model",
+          "order": 5,
+          "type": "embeddings-model"
+        },
+        "llm-model": {
+          "advanced": false,
+          "description": "LLM model",
+          "order": 1,
+          "type": "llm-model"
+        }
+      },
+      "interfaces": {
+        "triples": {
+          "request": "request:tg:triples:{workspace}:{id}",
+          "response": "response:tg:triples:{workspace}:{id}"
+        },
+        "triples-store": {
+          "flow": "flow:tg:triples-store:{workspace}:{id}"
+        },
+        "sparql": {
+          "request": "request:tg:sparql:{workspace}:{id}",
+          "response": "response:tg:sparql:{workspace}:{id}"
+        },
+        "graph-embeddings": {
+          "request": "request:tg:graph-embeddings:{workspace}:{id}",
+          "response": "response:tg:graph-embeddings:{workspace}:{id}"
+        },
+        "graph-embeddings-store": {
+          "flow": "flow:tg:graph-embeddings-store:{workspace}:{id}"
+        },
+        "text-completion": {
+          "request": "request:tg:text-completion:{workspace}:{id}",
+          "response": "response:tg:text-completion:{workspace}:{id}"
+        },
+        "embeddings": {
+          "request": "request:tg:embeddings:{workspace}:{id}",
+          "response": "response:tg:embeddings:{workspace}:{id}"
+        }
+      },
+      "flow": {
+        "triples-query:{id}": {
+          "topics": {
+            "request": "request:tg:unfiltered-triples:{workspace}:{id}",
+            "response": "response:tg:unfiltered-triples:{workspace}:{id}"
+          }
+        },
+        "triples-policy:{id}": {
+          "topics": {
+            "request": "request:tg:triples:{workspace}:{id}",
+            "response": "response:tg:triples:{workspace}:{id}",
+            "triples-request": "request:tg:unfiltered-triples:{workspace}:{id}",
+            "triples-response": "response:tg:unfiltered-triples:{workspace}:{id}"
+          }
+        },
+        "triples-write:{id}": {
+          "topics": {
+            "input": "flow:tg:triples-store:{workspace}:{id}"
+          }
+        },
+        "sparql-query:{id}": {
+          "topics": {
+            "request": "request:tg:sparql:{workspace}:{id}",
+            "response": "response:tg:sparql:{workspace}:{id}",
+            "triples-request": "request:tg:triples:{workspace}:{id}",
+            "triples-response": "response:tg:triples:{workspace}:{id}"
+          }
+        },
+        "graph-embeddings-query:{id}": {
+          "topics": {
+            "request": "request:tg:graph-embeddings:{workspace}:{id}",
+            "response": "response:tg:graph-embeddings:{workspace}:{id}"
+          }
+        },
+        "graph-embeddings-write:{id}": {
+          "topics": {
+            "input": "flow:tg:graph-embeddings-store:{workspace}:{id}"
+          }
+        },
+        "text-completion:{id}": {
+          "parameters": {
+            "model": "{llm-model}"
+          },
+          "topics": {
+            "request": "request:tg:text-completion:{workspace}:{id}",
+            "response": "response:tg:text-completion:{workspace}:{id}"
+          }
+        },
+        "embeddings:{id}": {
+          "parameters": {
+            "model": "{embeddings-model}"
+          },
+          "topics": {
+            "request": "request:tg:embeddings:{workspace}:{id}",
+            "response": "response:tg:embeddings:{workspace}:{id}"
+          }
+        }
+      }
+    }
+  }
+}

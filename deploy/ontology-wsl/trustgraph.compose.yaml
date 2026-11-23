@@ -1,0 +1,173 @@
+x-rabbit: &rabbit-environment
+  RABBITMQ_USERNAME: trustgraph
+  RABBITMQ_PASSWORD: "${ONTOLOGY_RABBITMQ_PASSWORD:?}"
+
+x-processors: &processors
+  image: trustgraph/trustgraph-flow:2.11.7
+  restart: unless-stopped
+  networks: [ontology-test]
+  environment: *rabbit-environment
+  command: [processor-group, --log-level, INFO, -c, /etc/trustgraph/launch.yaml]
+  mem_limit: 640m
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/metrics', timeout=3).close()"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    restart: unless-stopped
+    networks: [ontology-test]
+    hostname: ontology-test-rabbitmq
+    mem_limit: 1024m
+    cpus: 1.0
+    environment:
+      RABBITMQ_DEFAULT_USER: trustgraph
+      RABBITMQ_DEFAULT_PASS: "${ONTOLOGY_RABBITMQ_PASSWORD:?}"
+    volumes:
+      - ontology-test-rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, rabbitmq-diagnostics, -q, check_port_connectivity]
+      interval: 10s
+      timeout: 8s
+      retries: 18
+
+  cassandra:
+    image: cassandra:5.0.8
+    restart: unless-stopped
+    networks: [ontology-test]
+    cpus: 1.0
+    mem_limit: 1400m
+    environment:
+      CASSANDRA_CLUSTER_NAME: ontology-test
+      MAX_HEAP_SIZE: 700M
+      HEAP_NEWSIZE: 140M
+    volumes:
+      - ontology-test-cassandra:/var/lib/cassandra
+    healthcheck:
+      test: [CMD-SHELL, "cqlsh -e 'SELECT release_version FROM system.local' >/dev/null"]
+      interval: 10s
+      timeout: 6s
+      retries: 24
+      start_period: 20s
+
+  qdrant:
+    image: qdrant/qdrant:v1.18.0
+    restart: unless-stopped
+    networks: [ontology-test]
+    mem_limit: 640m
+    volumes:
+      - ontology-test-qdrant:/qdrant/storage
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - "exec 3<>/dev/tcp/127.0.0.1/6333; printf 'GET /readyz HTTP/1.0\r\n\r\n' >&3; head -n1 <&3 | grep -q ' 200 '"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  garage:
+    image: dxflrs/garage:v2.3.0
+    command: [/garage, -c, /etc/garage.toml, server]
+    restart: unless-stopped
+    networks: [ontology-test]
+    cpus: 1.0
+    mem_limit: 512m
+    volumes:
+      - "${ONTOLOGY_TEST_STATE_DIR:?}/garage.toml:/etc/garage.toml:ro"
+      - ontology-test-garage-meta:/var/lib/garage/meta
+      - ontology-test-garage-data:/var/lib/garage/data
+    healthcheck:
+      test: [CMD, /garage, -c, /etc/garage.toml, status]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  tg-gateway:
+    <<: *processors
+    command: [api-gateway, --pubsub-backend, rabbitmq, --rabbitmq-host, rabbitmq, --timeout, "120", --port, "8088", --log-level, INFO]
+    mem_limit: 384m
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - "${ONTOLOGY_TEST_STATE_DIR:?}/gateway-manager.py:/usr/local/lib/python3.14/site-packages/trustgraph/gateway/endpoint/manager.py:ro"
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8088/api/v1/auth/bootstrap-status', timeout=4).close()"]
+      interval: 10s
+      timeout: 6s
+      retries: 18
+
+  tg-control:
+    <<: *processors
+    environment:
+      <<: *rabbit-environment
+      IAM_BOOTSTRAP_MODE: token
+      IAM_BOOTSTRAP_TOKEN: "${ONTOLOGY_TG_ADMIN_TOKEN:?}"
+      OBJECT_STORE_ACCESS_KEY: "${ONTOLOGY_GARAGE_ACCESS_KEY:?}"
+      OBJECT_STORE_SECRET_KEY: "${ONTOLOGY_GARAGE_SECRET_KEY:?}"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+      garage:
+        condition: service_healthy
+    volumes:
+      - ./trustgraph/control.yaml:/etc/trustgraph/launch.yaml:ro
+      - ./trustgraph/bootstrap.json:/etc/trustgraph/bootstrap.json:ro
+
+  tg-storage:
+    <<: *processors
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      cassandra:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+    volumes:
+      - ./trustgraph/storage.yaml:/etc/trustgraph/launch.yaml:ro
+
+  docling-jobs:
+    <<: *processors
+    image: trustgraph/trustgraph-docling:2.11.7
+    command: [python, /ontology/docling_job_worker.py, --pubsub-backend, rabbitmq, --rabbitmq-host, rabbitmq, --concurrency, "1", --log-level, INFO]
+    cpus: 2.0
+    mem_limit: 2560m
+    environment:
+      <<: *rabbit-environment
+      HF_HUB_OFFLINE: "1"
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    volumes:
+      - ../../backend/docling_job_worker.py:/ontology/docling_job_worker.py:ro
+
+  tg-workbench:
+    image: trustgraph/trustgraph-ui:2.4.0
+    command: [service, --gateway, "http://tg-gateway:8088/"]
+    restart: unless-stopped
+    networks: [ontology-test]
+    mem_limit: 192m
+    depends_on:
+      tg-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8888/', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+volumes:
+  ontology-test-rabbitmq: {}
+  ontology-test-cassandra: {}
+  ontology-test-qdrant: {}
+  ontology-test-garage-meta: {}
+  ontology-test-garage-data: {}
