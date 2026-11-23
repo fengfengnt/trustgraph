@@ -65,6 +65,13 @@ def extract(payload):
     expected = [extraction_fact(role, fact) for fact in role["facts"]]
     if any(fact["excerpt"] not in pages.get(fact["page"], "") for fact in expected):
         raise UnmatchedRequest("Fixed PDF evidence does not match the expected physical pages")
+    revision = re.search(r"(?<!\S)Ontology revision input (ontology-reg-[a-f0-9]{32})(?!\S)", pages[1])
+    if revision:
+        iri = f"urn:yunhe:{revision[1]}:RevisionCheck"
+        original = {"iri": iri, "kind": "class", "label": "修订验收词条",
+                    "definition": "ontology revision original"}
+        if [term for term in payload["tbox"] if term["iri"] == iri] != [original]:
+            raise UnmatchedRequest("TBox revision fixture requires the queued definition")
     terms = {(term["kind"], term["iri"]) for term in payload["tbox"]}
     return {"facts": [fact for fact in expected
                       if ("class", fact["subject_type"]) in terms and ("attribute", fact["predicate_iri"]) in terms]}

@@ -66,6 +66,28 @@ class TestFixedProvider(unittest.TestCase):
         for fact in facts:
             self.assertIn(fact["excerpt"], pages[fact["page"] - 1]["text"])
 
+    def test_tbox_revision_fixture_requires_the_queued_definition(self):
+        from fixtures import MANIFEST, extraction_fact
+
+        for name in ("buyer-primary", "supplier-primary"):
+            sample = MANIFEST["cases"][name]
+            role = MANIFEST["roles"][sample["role"]]
+            pdf = PdfReader(ONTOLOGY / "fixtures" / sample["pdf"])
+            pages = [{"page": i, "text": page.extract_text()} for i, page in enumerate(pdf.pages, 1)]
+            marker = "ontology-reg-" + "1" * 32
+            pages[0]["text"] += "\nOntology revision input " + marker
+            fact = extraction_fact(role, role["facts"][0])
+            tbox = [{"kind": "class", "iri": fact["subject_type"]},
+                    {"kind": "attribute", "iri": fact["predicate_iri"]}]
+            term = {"iri": f"urn:yunhe:{marker}:RevisionCheck", "kind": "class",
+                    "label": "修订验收词条", "definition": "ontology revision original"}
+            for definition, expected in ((term["definition"], 200), ("ontology revision edited", 400)):
+                with self.subTest(role=name, definition=definition):
+                    response = self.client.post("/v1/chat/completions", json=chat(EXTRACT_PROMPT, {
+                        "tbox": tbox + [{**term, "definition": definition}], "pages": pages,
+                    }))
+                    self.assertEqual(response.status_code, expected, response.text)
+
     def test_two_hop_answer_cites_only_matching_request_facts(self):
         facts = [
             {"id": "link-2", "subject": "CAT-DESK", "predicate": "品类合同", "object": "PO-9126",

@@ -19,3 +19,117 @@ scope = "empty"
 requires = []
 entry = "tests.ontology.runtime:smoke"
 success = "严格 HTTPS 就绪响应与本轮临时数据库及已配置 Workspace 一致。"
+
+[[case]]
+id = "bootstrap.empty"
+title = "空库启动并验证 HTTPS 登录"
+tags = ["bootstrap"]
+roles = []
+supporting_roles = ["platform","buyer","supplier"]
+mode = "fixed"
+scope = "empty"
+requires = []
+maintenance = ["database"]
+entry = "tests.ontology.test_bootstrap_access:bootstrap_empty"
+success = "空库启动并验证 HTTPS 登录实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "bootstrap.interrupted"
+title = "空环境初始化冲突回滚与恢复"
+tags = ["bootstrap"]
+roles = []
+supporting_roles = ["platform","buyer","supplier"]
+mode = "fixed"
+scope = "empty"
+requires = []
+maintenance = ["database"]
+entry = "tests.ontology.test_bootstrap_access:bootstrap_interrupted"
+success = "空环境初始化冲突回滚与恢复实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "bootstrap.idempotent"
+title = "固定环境初始化复用"
+tags = ["bootstrap"]
+roles = []
+supporting_roles = ["platform","buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database"]
+entry = "tests.ontology.test_bootstrap_access:bootstrap_idempotent"
+success = "固定环境初始化复用实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "auth.scope"
+title = "企业权限与跨租户隔离"
+tags = ["auth"]
+roles = ["buyer","supplier"]
+supporting_roles = ["platform","buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+entry = "tests.ontology.test_bootstrap_access:auth_scope"
+success = "企业权限与跨租户隔离实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "auth.rotate"
+title = "专用账号改密与旧会话撤销"
+tags = ["auth"]
+roles = ["buyer"]
+supporting_roles = ["platform"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database"]
+entry = "tests.ontology.test_bootstrap_access:auth_rotate"
+success = "专用账号改密与旧会话撤销实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "template.common"
+title = "共性模板提取、采纳、拒绝与排除"
+tags = ["template"]
+roles = ["buyer","supplier"]
+supporting_roles = ["platform"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database"]
+entry = "tests.ontology.test_templates_tbox:template_common"
+success = "共性模板提取、采纳、拒绝与排除实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "template.onboard"
+title = "开户依赖失败无残留并恢复后成功"
+tags = ["template","onboard"]
+roles = ["buyer","supplier"]
+supporting_roles = ["platform"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_templates_tbox:template_onboard"
+success = "开户依赖失败无残留并恢复后成功实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "tbox.import"
+title = "TTL 和 OWL 导入与选择性采纳"
+tags = ["tbox"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database"]
+entry = "tests.ontology.test_templates_tbox:tbox_import"
+success = "TTL 和 OWL 导入与选择性采纳实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "tbox.revision"
+title = "修订冲突、逆向差异和在途快照"
+tags = ["tbox"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_templates_tbox:tbox_revision"
+success = "修订冲突、逆向差异和在途快照实际断言通过，恢复检查完成。"
