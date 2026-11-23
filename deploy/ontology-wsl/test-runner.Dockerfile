@@ -1,10 +1,13 @@
 ARG ONTOLOGY_VERSION=wsl-test-rc
 FROM yunhezhiyuan-ontology-backend:${ONTOLOGY_VERSION} AS api
 
+USER root
 WORKDIR /app
 COPY tests /app/tests
 COPY backend /app/backend
-COPY backend/test_env_init.py backend/test_env_state.sql /app/
+COPY --chmod=0644 backend/test_env_init.py backend/test_env_state.sql /app/
+RUN chmod -R a+rX /app/tests /app/backend
+USER 10001:10001
 ENTRYPOINT ["python", "-m", "tests.ontology.runner"]
 CMD ["list"]
 

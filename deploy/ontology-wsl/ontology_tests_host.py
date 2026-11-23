@@ -220,7 +220,7 @@ def teardown_transcript(state, allocation, *, startup_ready=True):
 
 
 def operation(*arguments, env=None, pass_fds=()):
-    return subprocess.run(arguments, cwd=DEPLOY, env=env, stdout=subprocess.DEVNULL,
+    return subprocess.run(arguments, cwd=DEPLOY, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL, pass_fds=pass_fds).returncode
 
 
