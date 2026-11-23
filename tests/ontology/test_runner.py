@@ -330,6 +330,39 @@ class HostRunnerTests(unittest.TestCase):
         self.assertEqual(report.exit_code, 2)
         self.assertEqual(bootstrap.call_count, 0)
 
+    def test_container_crash_preserves_and_reports_case_recovery(self):
+        host = import_module("deploy.ontology-wsl.ontology_tests_host")
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ca = state / "ca.pem"
+        ca.touch()
+        (state / "auto").mkdir()
+        auto = SimpleNamespace(database="ontology_auto", companies=[SimpleNamespace(workspace="auto-buyer")])
+        host.write_json(state / "auto" / "ready.json", {
+            "lane": "auto", "database_id": "ontology_auto", "workspace_ids": ["auto-buyer"],
+        })
+        (state / "auto" / "mode").write_text("fixed\n", encoding="utf-8")
+        (state / "auto.env").write_text(
+            "ONTOLOGY_TEST_DATABASE=ontology_auto\nONTOLOGY_TEST_DB_USER=ontology_auto\n", encoding="utf-8",
+        )
+        (state / "auto.env").chmod(0o600)
+        pending = state / "runner-recovery" / "cases" / "blocked.json"
+
+        def operation(*arguments, **_):
+            if "--segment" in arguments:
+                host.write_json(pending, {"run_id": "run", "case_id": "routing"})
+                return 139
+            return 0
+
+        report = RunReport("run", "fixed", [])
+        with (patch.dict("os.environ", ONTOLOGY_TEST_CA_FILE=str(ca)),
+              patch("os.getuid", return_value=1000, create=True), patch("os.getgid", return_value=1000, create=True),
+              patch.object(host, "load_config", return_value=SimpleNamespace(auto=auto)),
+              patch.object(host, "operation", side_effect=operation), patch.object(host, "stage_image")):
+            host.execute(select_cases([case("routing", roles=())]), host.parse_args(["run"]), [],
+                         state, state / "reports", report)
+        self.assertEqual(report.cases[0].error_type, "RunnerContainerExit139")
+        self.assertTrue(report.cases[0].recovery_required and pending.is_file())
+
     def test_empty_teardown_requires_each_owned_workspace_exactly_once(self):
         host = import_module("deploy.ontology-wsl.ontology_tests_host")
         state = Path(self.enterContext(tempfile.TemporaryDirectory()))

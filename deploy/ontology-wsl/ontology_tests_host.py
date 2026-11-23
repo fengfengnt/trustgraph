@@ -395,6 +395,8 @@ def execute(selected, args, filters, state, directory, report, *, version=None):
                         cases[-1] = result
                     else:
                         result.error_type = f"RunnerContainerExit{code}"
+                        if case_marker.exists():
+                            restore(result, "case recovery marker", False)
                 except (EnvironmentBlocked, OSError, ValueError, KeyError, TypeError) as exc:
                     result.error_type = type(exc).__name__
                 finally:

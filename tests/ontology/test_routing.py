@@ -1,12 +1,13 @@
 """Check the public HTTPS routes with an automatic test identity and anonymous probes."""
 
+import asyncio
 import json
 from pathlib import Path
 import re
 import ssl
 
 import httpx
-from websockets.sync.client import connect
+from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
 from tests.ontology.runtime import GRAPH_ORIGIN, ORIGINS, CaseContext, EnvironmentBlocked
@@ -31,6 +32,12 @@ def _anonymous_lane(client, origin, lane):
     return "ready (anonymous session 401)"
 
 
+async def _verify_workbench_wss(tls):
+    socket_url = "wss://" + GRAPH_ORIGIN.removeprefix("https://") + "/api/v1/socket"
+    async with connect(socket_url, ssl=tls, origin=GRAPH_ORIGIN, proxy=None, open_timeout=12) as socket:
+        assert socket.response.status_code == 101
+
+
 def https_routing(ctx: CaseContext):
     if ctx.mode != "fixed" or ctx.target.lane != "auto" or ctx.base_url != ORIGINS["auto"]:
         raise EnvironmentBlocked("HTTPS routing requires the fixed automatic lane")
@@ -50,9 +57,7 @@ def https_routing(ctx: CaseContext):
         states = {lane: _anonymous_lane(public, targets[lane], lane) for lane in ("manual", "empty")}
         assert public.get(GRAPH_ORIGIN + "/").status_code == 200
         try:
-            socket_url = "wss://" + GRAPH_ORIGIN.removeprefix("https://") + "/api/v1/socket"
-            with connect(socket_url, ssl=tls, origin=GRAPH_ORIGIN, proxy=None, open_timeout=12) as socket:
-                assert socket.response.status_code == 101
+            asyncio.run(_verify_workbench_wss(tls))
         except (OSError, WebSocketException):
             raise EnvironmentBlocked("anonymous Workbench WSS handshake unavailable") from None
 
