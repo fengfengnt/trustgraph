@@ -1,0 +1,98 @@
+x-lane-api: &lane-api
+  image: "yunhezhiyuan-ontology-backend:${ONTOLOGY_VERSION:-test-local}"
+  restart: unless-stopped
+  command: [python, -m, uvicorn, "main:app", --host, "0.0.0.0", --port, "18090", --ws, none, --proxy-headers, --forwarded-allow-ips, "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"]
+  mem_limit: 768m
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - "import http.client, os, sys; conn = http.client.HTTPConnection('127.0.0.1', 18090, timeout=3); conn.request('GET', '/api/session', headers={'Host': os.environ['ONTOLOGY_ALLOWED_HOSTS']}); sys.exit(conn.getresponse().status != 401)"
+    interval: 15s
+    timeout: 5s
+    retries: 3
+    start_period: 10s
+
+services:
+  manual-api:
+    <<: *lane-api
+    environment:
+      ONTOLOGY_TEST_LANE: manual
+      ONTOLOGY_TEST_DATABASE: ontology_manual
+      ONTOLOGY_TEST_DB_USER: ontology_manual
+      ONTOLOGY_ALLOWED_HOSTS: ontology.lvh.me
+      ONTOLOGY_TEST_READY_FILE: /run/ontology-lane/ready.json
+    networks:
+      ontology-test: {}
+      ontology-proxy:
+        aliases: [manual-api-proxy]
+    volumes:
+      - type: bind
+        source: "${ONTOLOGY_TEST_STATE_DIR:?}/manual"
+        target: /run/ontology-lane
+        read_only: true
+        bind:
+          create_host_path: false
+
+  auto-api:
+    <<: *lane-api
+    profiles: [automation]
+    env_file:
+      - path: "${ONTOLOGY_TEST_STATE_DIR:?}/auto.env"
+        format: raw
+        required: false
+    environment:
+      ONTOLOGY_TEST_LANE: auto
+      ONTOLOGY_TEST_DATABASE: ontology_auto
+      ONTOLOGY_TEST_DB_USER: ontology_auto
+      ONTOLOGY_ALLOWED_HOSTS: ontology-auto.lvh.me
+      ONTOLOGY_TEST_READY_FILE: /run/ontology-lane/ready.json
+    networks:
+      ontology-test: {}
+      ontology-proxy:
+        aliases: [auto-api-proxy]
+    volumes:
+      - type: bind
+        source: "${ONTOLOGY_TEST_STATE_DIR:?}/auto"
+        target: /run/ontology-lane
+        read_only: true
+        bind:
+          create_host_path: false
+
+  empty-api:
+    <<: *lane-api
+    profiles: [empty]
+    env_file:
+      - path: "${ONTOLOGY_TEST_STATE_DIR:?}/empty.env"
+        format: raw
+        required: false
+    environment:
+      ONTOLOGY_TEST_LANE: empty
+      ONTOLOGY_ALLOWED_HOSTS: ontology-empty.lvh.me
+      ONTOLOGY_TEST_READY_FILE: /run/ontology-lane/ready.json
+    networks:
+      ontology-test: {}
+      ontology-proxy:
+        aliases: [empty-api-proxy]
+    volumes:
+      - type: bind
+        source: "${ONTOLOGY_TEST_STATE_DIR:?}/empty"
+        target: /run/ontology-lane
+        read_only: true
+        bind:
+          create_host_path: false
+
+  ingress:
+    networks:
+      ontology-test:
+        aliases: [ontology.lvh.me, ontology-auto.lvh.me, ontology-empty.lvh.me, trustgraph.lvh.me]
+      ontology-proxy:
+        ipv4_address: "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"
+
+networks:
+  ontology-proxy:
+    internal: true
+    ipam:
+      config:
+        - subnet: "${ONTOLOGY_TEST_PROXY_SUBNET:-10.250.248.0/28}"
