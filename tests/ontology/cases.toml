@@ -1,0 +1,21 @@
+[[case]]
+id = "smoke.fixed"
+title = "固定自动化环境身份"
+tags = ["smoke"]
+roles = []
+mode = "fixed"
+scope = "fixed"
+requires = []
+entry = "tests.ontology.runtime:smoke"
+success = "严格 HTTPS 就绪响应与固定自动化数据库及已配置 Workspace 一致。"
+
+[[case]]
+id = "smoke.empty"
+title = "临时空环境身份"
+tags = ["smoke"]
+roles = []
+mode = "fixed"
+scope = "empty"
+requires = []
+entry = "tests.ontology.runtime:smoke"
+success = "严格 HTTPS 就绪响应与本轮临时数据库及已配置 Workspace 一致。"

@@ -1,0 +1,42 @@
+services:
+  test-runner:
+    image: "yunhezhiyuan-ontology-test-runner:${ONTOLOGY_VERSION:-wsl-test-rc}"
+    profiles: [runner]
+    build:
+      context: "${ONTOLOGY_RUNNER_BUILD_DIR:?}"
+      dockerfile: test-runner.Dockerfile
+      args:
+        ONTOLOGY_VERSION: "${ONTOLOGY_VERSION:-wsl-test-rc}"
+    user: "${ONTOLOGY_RUNNER_USER:?}"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [ontology-proxy, ontology-test]
+    extra_hosts:
+      ontology-auto.lvh.me: "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"
+      ontology-empty.lvh.me: "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"
+      trustgraph.lvh.me: "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"
+    volumes:
+      - type: bind
+        source: "${ONTOLOGY_RUNNER_INPUT_DIR:?}"
+        target: /run/ontology-test-input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${ONTOLOGY_RUNNER_CA:?}"
+        target: /run/ontology-test-ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${ONTOLOGY_RUNNER_RECOVERY_DIR:?}"
+        target: /run/ontology-test-recovery
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${ONTOLOGY_RUNNER_REPORT_DIR:?}"
+        target: /reports
+        bind:
+          create_host_path: false

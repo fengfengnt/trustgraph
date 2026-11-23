@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+case "${1:-}" in
+  run) shift ;;
+  *) exec python3 -m tests.ontology.runner "$@" ;;
+esac
+
+state="${ONTOLOGY_TEST_STATE_DIR:-$HOME/yunhezhiyuan-ontology/test}"
+install -d -m 0700 "$state"
+state=$(realpath "$state")
+if [[ $(stat -c %a "$state") != 700 ]]; then
+  echo "本地运行目录必须使用 0700 权限" >&2
+  exit 2
+fi
+exec 9>"$state/.operation.lock"
+flock 9
+export ONTOLOGY_TEST_STATE_DIR="$state" ONTOLOGY_PARENT_LOCK_FD=9
+exec python3 deploy/ontology-wsl/ontology_tests_host.py "$@"

@@ -1,2 +1,3 @@
 prepare-dependencies.sh text eol=lf
 ontology-wsl text eol=lf
+ontology-tests text eol=lf
