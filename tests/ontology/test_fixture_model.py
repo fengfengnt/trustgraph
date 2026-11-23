@@ -285,6 +285,47 @@ class TestFixturePreparation(unittest.TestCase):
             with self.assertRaises(FixtureBlocked):
                 empty_pg_scope(connection, settings, allocation(state, settings))
 
+    def test_preflight_only_empty_cleanup_needs_no_external_dependencies(self):
+        from test_env_bootstrap import cleanup_empty, empty_settings
+        with TemporaryDirectory() as directory:
+            state = Path(directory)
+            settings = empty_settings(state, "preflight_only", create=True)
+            with (patch("test_env_bootstrap.postgres_admin") as postgres,
+                  patch("test_env_bootstrap._Gateway") as gateway):
+                cleanup_empty(state, settings, "preflight_only")
+            postgres.assert_not_called()
+            gateway.assert_not_called()
+            transcript = json.loads((state / "empty-cleanup-preflight_only.json").read_text())
+            self.assertEqual(transcript["workspaces"], [])
+            self.assertEqual(transcript["verified_absent_workspaces"], sorted(
+                company.workspace for company in settings.companies
+            ))
+            self.assertFalse((state / "empty" / "run-id").exists())
+
+    def test_same_mode_processor_recovery_does_not_wait_for_application_queue(self):
+        bash = (Path(os.getenv("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
+                if os.name == "nt" else shutil.which("bash"))
+        if not bash or not Path(bash).is_file():
+            self.skipTest("requires local Bash")
+        script = ONTOLOGY.parents[1] / "deploy/ontology-wsl/ontology-wsl"
+        source = script.read_text(encoding="utf-8")
+        helper = source[source.index("recover_model_processors()"):source.index("\npause_admission()")]
+        control = """
+lane=auto mode=live
+running_container() { [[ "$1" == tg-model-fixed ]] || echo live-existing; }
+docker() { echo unhealthy; }
+dc() { echo "$*"; }
+bootstrap() { echo "$*"; }
+"""
+        result = subprocess.run([bash, "-s"], input=control + helper + "\nrecover_model_processors\n",
+                                text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "restart --no-deps tg-model-live-auto",
+            "up -d --no-recreate --pull never --wait --wait-timeout 120 tg-model-fixed tg-model-live-auto",
+            "verify-model --mode live",
+        ])
+
     def test_idle_failure_restores_admission_without_stopping_worker(self):
         bash = (Path(os.getenv("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
                 if os.name == "nt" else shutil.which("bash"))

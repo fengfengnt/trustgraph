@@ -331,6 +331,15 @@ def verify_https(settings):
         raise FixtureBlocked(f"{settings.lane} 的 HTTPS 就绪目标不匹配")
 
 
+def verify_model(state, settings, credentials):
+    company = settings.companies[0]
+    writer = _Gateway(GATEWAY_URL, _read_token(state / f"writer-{company.workspace}.token"), company.workspace)
+    flow, expected = (LIVE_FLOW, credentials.model) if credentials else (PILOT_FLOW, "ontology-fixed")
+    response = writer.post(f"flow/{flow}/service/text-completion", "list-models")
+    if not any(model.get("id") == expected for model in response.get("models") or ()):
+        raise FixtureBlocked(f"{settings.lane} 的生成处理器未读回预期模型")
+
+
 def seed(state, settings):
     with ExitStack() as stack:
         login(stack, settings, settings.platform_admin)
@@ -411,9 +420,11 @@ def cleanup_scope(state, settings, run_id):
     if (directory / "run-id").read_text(encoding="utf-8").strip() != run_id:
         raise FixtureBlocked("空环境归属与清理轮次不匹配")
     record = allocation(state, settings, create=True)
-    secrets_env = read_env(state / "compose.env")
     runtime_path = state / "empty.env"
+    needs_postgres = record["role_intent"] or record["database_intent"]
     if runtime_path.exists():
+        if not needs_postgres:
+            raise FixtureBlocked("空环境运行配置缺少数据库分配归属")
         runtime = read_env(runtime_path)
         target = conninfo_to_dict(runtime["DATABASE_URL"])
         if (target.get("host") != "postgres" or target.get("dbname") != settings.database
@@ -421,8 +432,11 @@ def cleanup_scope(state, settings, run_id):
                 or runtime["ONTOLOGY_TEST_DATABASE"] != settings.database
                 or runtime["ONTOLOGY_TEST_DB_USER"] != settings.database):
             raise FixtureBlocked("空环境运行配置与清理归属不匹配")
-    with postgres_admin(secrets_env) as conn:
-        _, database = empty_pg_scope(conn, settings, record)
+    secrets_env = read_env(state / "compose.env") if needs_postgres else None
+    database = False
+    if needs_postgres:
+        with postgres_admin(secrets_env) as conn:
+            _, database = empty_pg_scope(conn, settings, record)
     if database:
         password = _private_text(directory / "database-password", "空环境数据库密码", {0o600}).strip()
         with psycopg.connect(host="postgres", dbname=settings.database, user=settings.database,
@@ -439,14 +453,18 @@ def cleanup_scope(state, settings, run_id):
                 check_queued(conn)
             elif runtime_path.exists():
                 raise FixtureBlocked("已启用空环境缺少完整应用归属")
+    if not record["workspace_claims"]:
+        return record, secrets_env, None, [], sorted(record["workspace_plan"].values())
     token = _read_token(state / "trustgraph-admin-token")
     system = _Gateway(GATEWAY_URL, token)
     known = {item["id"]: item for item in system.post("iam", "list-workspaces").get("workspaces") or []}
     owned = []
+    absent = []
     for company in settings.companies:
         reference = {"workspace_record": {"id": company.workspace}}
         workspace = known.get(company.workspace)
         if workspace is None:
+            absent.append(company.workspace)
             continue
         if (company.workspace not in record["workspace_claims"]
                 or workspace["name"] != f"ontology-test:{settings.database}:{company.id}"):
@@ -468,11 +486,11 @@ def cleanup_scope(state, settings, run_id):
         if not set(flows) <= _blueprints().keys() or not set(collections) <= set(COLLECTIONS):
             raise FixtureBlocked("空 Workspace 中存在未知 Flow 或集合")
         owned.append((company, reference, scoped, flows, collections, True))
-    return record, secrets_env, system, owned
+    return record, secrets_env, system, owned, sorted(absent)
 
 
 def cleanup_empty(state, settings, run_id):
-    record, secrets_env, system, workspaces = cleanup_scope(state, settings, run_id)
+    record, secrets_env, system, workspaces, absent = cleanup_scope(state, settings, run_id)
     record["cleaning"] = True
     save_allocation(state, record)
     for company, reference, scoped, flows, collections, enabled in workspaces:
@@ -499,25 +517,27 @@ def cleanup_empty(state, settings, run_id):
         token.unlink(missing_ok=True)
         progress["workspace_disabled"] = True
         save_allocation(state, record)
-    name = sql.Identifier(settings.database)
-    with postgres_admin(secrets_env) as conn:
-        role, database = empty_pg_scope(conn, settings, record)
-        if database:
-            conn.execute(sql.SQL("DROP DATABASE {}").format(name))
-        record["database_dropped"] = True
-        save_allocation(state, record)
-        if role:
-            conn.execute(sql.SQL("DROP ROLE {}").format(name))
-        record["role_dropped"] = True
-        save_allocation(state, record)
+    if secrets_env is not None:
+        name = sql.Identifier(settings.database)
+        with postgres_admin(secrets_env) as conn:
+            role, database = empty_pg_scope(conn, settings, record)
+            if database:
+                conn.execute(sql.SQL("DROP DATABASE {}").format(name))
+            record["database_dropped"] = True
+            save_allocation(state, record)
+            if role:
+                conn.execute(sql.SQL("DROP ROLE {}").format(name))
+            record["role_dropped"] = True
+            save_allocation(state, record)
     results = [{key: row[key] for key in ("workspaceId", "collections_removed", "workspace_disabled",
                                           "physical_purge_verified")}
-               for row in record["workspaces"].values()]
+               for ident, row in record["workspaces"].items() if ident not in absent]
     if any(not row["workspace_disabled"] for row in results):
         raise FixtureBlocked("空 Workspace 清理未完成")
     atomic_write(state / f"empty-cleanup-{run_id}.json",
                  json.dumps({"run_id": run_id, "database_id": settings.database, "database_dropped": True,
-                             "role_dropped": True, "workspaces": results}) + "\n")
+                             "role_dropped": True, "workspaces": results,
+                             "verified_absent_workspaces": absent}) + "\n")
     cleanup_files(state)
 
 
@@ -533,7 +553,8 @@ def cleanup_files(state):
 def cli():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["preflight", "prepare", "seed", "check-idle", "switch-live", "ready",
-                                           "verify", "unchanged", "record-config", "check-cleanup", "cleanup"])
+                                           "verify", "verify-model", "unchanged", "record-config",
+                                           "check-cleanup", "cleanup"])
     parser.add_argument("lane", choices=ORIGINS)
     parser.add_argument("--mode", choices=["fixed", "live"], default="fixed")
     parser.add_argument("--run-id")
@@ -577,6 +598,8 @@ def cli():
             write_ready(state, settings)
         elif args.action == "verify":
             verify_https(settings)
+        elif args.action == "verify-model":
+            verify_model(state, settings, credentials)
         elif args.action in ("unchanged", "record-config"):
             stamp = state / settings.lane / "config-stamp"
             expected = config_stamp(settings, credentials)

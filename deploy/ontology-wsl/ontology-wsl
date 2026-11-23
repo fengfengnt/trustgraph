@@ -87,6 +87,20 @@ same_image() {
     [[ "$(docker inspect --format '{{.Image}}' "$container")" == "$(docker image inspect --format '{{.Id}}' "$2")" ]]
 }
 
+recover_model_processors() {
+  local processors=(tg-model-fixed) processor container health
+  if [[ "$mode" == live ]]; then processors+=("tg-model-live-$lane"); fi
+  for processor in "${processors[@]}"; do
+    container="$(running_container "$processor")" || return 1
+    if [[ -n "$container" ]]; then
+      health="$(docker inspect --format '{{.State.Health.Status}}' "$container")" || return 1
+      if [[ "$health" == unhealthy ]]; then dc restart --no-deps "$processor" || return 1; fi
+    fi
+  done
+  dc up -d --no-recreate --pull never --wait --wait-timeout 120 "${processors[@]}" &&
+    bootstrap verify-model --mode "$mode" "${run_args[@]}"
+}
+
 pause_admission() {
   local replacing_api
   replacing_api="$(running_container "$api")" || blocked "$lane 的 API 状态不可读"
@@ -102,7 +116,8 @@ pause_admission() {
 }
 
 publish_ready() {
-  bootstrap ready "${run_args[@]}" && bootstrap verify "${run_args[@]}" &&
+  bootstrap verify-model --mode "$1" "${run_args[@]}" &&
+    bootstrap ready "${run_args[@]}" && bootstrap verify "${run_args[@]}" &&
     bootstrap record-config --mode "$1" "${run_args[@]}"
 }
 
@@ -142,6 +157,7 @@ if [[ "$previous_mode" == "$mode" && -f "$ready" ]] &&
   same_image "$api" "$backend_image" && same_image "$worker" "$backend_image" &&
   same_image fixture-model "$fixture_image"; then
   if [[ "$mode" == fixed ]] || same_image "live-egress-$lane" "$fixture_image"; then
+    recover_model_processors || blocked "$lane 的已配置模型处理器未就绪"
     start_ingress
     if bootstrap verify "${run_args[@]}"; then
       printf '环境就绪 %s (%s)\n' "$lane" "$mode"
