@@ -47,7 +47,7 @@ if [[ "$mode" == live && ! -f "$state/live-$lane.toml" ]]; then
 fi
 export ONTOLOGY_TEST_STATE_DIR="$state"
 export ONTOLOGY_TEST_UID="$(id -u)" ONTOLOGY_TEST_GID="$(id -g)"
-export ONTOLOGY_TLS_DIR="${ONTOLOGY_TLS_DIR:-$HOME/yunhezhiyuan/certs}" ONTOLOGY_VERSION="${ONTOLOGY_VERSION:-wsl-test-rc}"
+export ONTOLOGY_TLS_DIR="${ONTOLOGY_TLS_DIR:-$HOME/yunhezhiyuan/certs}"
 export ONTOLOGY_TEST_CA_FILE="${ONTOLOGY_TEST_CA_FILE:-$ONTOLOGY_TLS_DIR/local-ca.pem}"
 [[ -f "$ONTOLOGY_TEST_CA_FILE" ]] || blocked '找不到本地 HTTPS 的公开 CA 文件'
 operation_lock="$state/.operation.lock"
@@ -57,11 +57,18 @@ if [[ "${ONTOLOGY_PARENT_LOCK_FD:-}" != 9 ||
   flock 9
 fi
 
+version=
+publish_host=
+if [[ -f "$state/compose.env" ]]; then
+  version="$(sed -n 's/^ONTOLOGY_VERSION=//p' "$state/compose.env" | tail -n 1)"
+  publish_host="$(sed -n 's/^ONTOLOGY_TEST_PUBLISH_HOST=//p' "$state/compose.env" | tail -n 1)"
+fi
+export ONTOLOGY_VERSION="${ONTOLOGY_VERSION:-${version:-wsl-test-rc}}"
 compose=(docker compose --env-file "$state/compose.env" -p yunhezhiyuan-ontology
   -f compose.yaml -f trustgraph.compose.yaml -f compose.lanes.yaml -f compose.models.yaml
   --profile application --profile automation --profile empty --profile tools
   --profile live-manual --profile live-auto)
-if [[ "${ONTOLOGY_TEST_PUBLISH_HOST:-0}" == 1 ]]; then
+if [[ "${ONTOLOGY_TEST_PUBLISH_HOST:-${publish_host:-0}}" == 1 ]]; then
   compose+=(-f compose.host.yaml)
 fi
 dc() { "${compose[@]}" "$@"; }
@@ -69,7 +76,7 @@ dc() { "${compose[@]}" "$@"; }
 bootstrap() {
   shift_action=$1
   shift
-  dc run --rm --no-deps --pull never -T ontology-init "$shift_action" "$lane" "$@"
+  dc run --rm --no-deps --pull never --interactive=false -T ontology-init "$shift_action" "$lane" "$@"
 }
 
 run_args=()
