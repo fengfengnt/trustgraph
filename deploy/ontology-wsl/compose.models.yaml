@@ -1,0 +1,109 @@
+x-model-group: &model-group
+  image: trustgraph/trustgraph-flow:2.11.7
+  restart: unless-stopped
+  networks: [ontology-test]
+  environment:
+    RABBITMQ_USERNAME: trustgraph
+    RABBITMQ_PASSWORD: "${ONTOLOGY_RABBITMQ_PASSWORD:?}"
+  mem_limit: 384m
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/metrics', timeout=3).close()"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+
+x-worker: &worker
+  image: "yunhezhiyuan-ontology-backend:${ONTOLOGY_VERSION:-test-local}"
+  restart: unless-stopped
+  networks: [ontology-test]
+  command: [python, -m, document_worker]
+  mem_limit: 512m
+
+services:
+  fixture-model:
+    image: "yunhezhiyuan-ontology-fixture-model:${ONTOLOGY_VERSION:-wsl-test-rc}"
+    build:
+      context: ../../tests/ontology
+      dockerfile: ../../deploy/ontology-wsl/fixture-model.Dockerfile
+      network: none
+      args:
+        ONTOLOGY_VERSION: "${ONTOLOGY_VERSION:-wsl-test-rc}"
+    profiles: [application]
+    restart: unless-stopped
+    networks: [ontology-test]
+    mem_limit: 256m
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18081/healthz', timeout=3).close()"]
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+  tg-model-fixed:
+    <<: *model-group
+    profiles: [application]
+    command: [processor-group, --log-level, INFO, -c, /etc/trustgraph/launch.yaml]
+    volumes:
+      - ./trustgraph/models-fixed.yaml:/etc/trustgraph/launch.yaml:ro
+    depends_on:
+      fixture-model:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  tg-model-live-manual:
+    <<: *model-group
+    profiles: [live-manual]
+    command: [text-completion-openai, --id, text-completion-live-manual, --pubsub-backend, rabbitmq, --rabbitmq-host, rabbitmq, --log-level, WARNING]
+    env_file:
+      - path: "${ONTOLOGY_TEST_STATE_DIR:?}/live-manual.env"
+        format: raw
+        required: false
+
+  tg-model-live-auto:
+    <<: *model-group
+    profiles: [live-auto]
+    command: [text-completion-openai, --id, text-completion-live-auto, --pubsub-backend, rabbitmq, --rabbitmq-host, rabbitmq, --log-level, WARNING]
+    env_file:
+      - path: "${ONTOLOGY_TEST_STATE_DIR:?}/live-auto.env"
+        format: raw
+        required: false
+
+  ontology-init:
+    image: "yunhezhiyuan-ontology-backend:${ONTOLOGY_VERSION:-test-local}"
+    profiles: [tools]
+    user: "${ONTOLOGY_TEST_UID:-1000}:${ONTOLOGY_TEST_GID:-1000}"
+    networks: [ontology-test]
+    environment:
+      ONTOLOGY_TEST_STATE_DIR: /run/ontology-test
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../../backend:/bootstrap-src/backend:ro
+      - ../../tests/ontology/fixtures.py:/bootstrap-src/tests/ontology/fixtures.py:ro
+      - ../../tests/ontology/fixtures:/bootstrap-src/tests/ontology/fixtures:ro
+      - ./trustgraph:/bootstrap-src/deploy/ontology-wsl/trustgraph:ro
+      - ./test-config.example.toml:/bootstrap-src/deploy/ontology-wsl/test-config.example.toml:ro
+      - "${ONTOLOGY_TEST_STATE_DIR:?}:/run/ontology-test"
+      - "${ONTOLOGY_TEST_CA_FILE:-/etc/ssl/certs/ca-certificates.crt}:/run/ontology-ca/ca.pem:ro"
+    entrypoint: [python, /bootstrap-src/backend/test_env_bootstrap.py]
+
+  auto-worker:
+    <<: *worker
+    profiles: [automation]
+    env_file:
+      - path: "${ONTOLOGY_TEST_STATE_DIR:?}/auto.env"
+        format: raw
+        required: false
+    depends_on:
+      auto-api:
+        condition: service_healthy
+
+  empty-worker:
+    <<: *worker
+    profiles: [empty]
+    env_file:
+      - path: "${ONTOLOGY_TEST_STATE_DIR:?}/empty.env"
+        format: raw
+        required: false
+    depends_on:
+      empty-api:
+        condition: service_healthy

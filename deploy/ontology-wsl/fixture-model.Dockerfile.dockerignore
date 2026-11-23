@@ -1,0 +1,8 @@
+**
+!fixture_model.py
+!fixtures.py
+!fixtures/
+!fixtures/manifest.toml
+!fixtures/*.pdf
+!fixtures/*.ttl
+!fixtures/*.owl

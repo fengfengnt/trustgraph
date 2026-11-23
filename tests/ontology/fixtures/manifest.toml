@@ -1,0 +1,132 @@
+version = 1
+
+[onboarding.buyer]
+company_suffix = "buyer-onboard"
+name = "采购商开户验收样例"
+
+[onboarding.supplier]
+company_suffix = "supplier-onboard"
+name = "供应商开户验收样例"
+
+[cases.buyer-primary]
+role = "buyer"
+pdf = "buyer-primary.pdf"
+marker = "Ontology fixture: V1-BUYER-PRIMARY"
+graph = true
+
+[cases.buyer-peer]
+role = "buyer"
+pdf = "buyer-peer.pdf"
+marker = "Ontology fixture: V1-BUYER-PEER"
+
+[cases.supplier-primary]
+role = "supplier"
+pdf = "supplier-primary.pdf"
+marker = "Ontology fixture: V1-SUPPLIER-PRIMARY"
+graph = true
+
+[cases.supplier-peer]
+role = "supplier"
+pdf = "supplier-peer.pdf"
+marker = "Ontology fixture: V1-SUPPLIER-PEER"
+
+[roles.buyer]
+namespace = "https://kb.yunhezhiyuan.example/buyer/"
+identifier_type = "contract"
+identifier = "PO-9126"
+formal_question = "合同 PO-9126 的采购数量是多少？"
+formal_answer = "合同 PO-9126 的采购数量为 24 units。"
+graph_question = "供应商 SUP-NORTH 通过哪个品类关联到合同 PO-9126？"
+graph_answer = "供应商 SUP-NORTH 提供品类 CAT-DESK，该品类关联到合同 PO-9126。"
+
+[roles.buyer.terms]
+ProcurementContract = { kind = "class", label = "采购合同" }
+quantity = { kind = "attribute", label = "采购数量" }
+deliveryWindow = { kind = "attribute", label = "交付周" }
+Supplier = { kind = "class", label = "供应商" }
+Category = { kind = "class", label = "采购品类" }
+suppliesCategory = { kind = "relation", label = "供应商供货" }
+categoryContract = { kind = "relation", label = "品类合同" }
+
+[[roles.buyer.facts]]
+subject = "PO-9126"
+subject_type = "ProcurementContract"
+predicate = "quantity"
+object = "24 units"
+page = 1
+excerpt = "Contract PO-9126 covers 24 units."
+publish = true
+
+[[roles.buyer.facts]]
+subject = "PO-9126"
+subject_type = "ProcurementContract"
+predicate = "deliveryWindow"
+object = "Week 41"
+page = 2
+excerpt = "Contract PO-9126 is scheduled for Week 41."
+
+[[roles.buyer.edges]]
+source = { kind = "supplier", key = "SUP-NORTH", label = "SUP-NORTH" }
+target = { kind = "category", key = "CAT-DESK", label = "CAT-DESK" }
+class = "Supplier"
+predicate = "suppliesCategory"
+page = 1
+excerpt = "Supplier SUP-NORTH supplies category CAT-DESK."
+
+[[roles.buyer.edges]]
+source = { kind = "category", key = "CAT-DESK", label = "CAT-DESK" }
+target = { kind = "contract", key = "PO-9126", label = "PO-9126" }
+class = "Category"
+predicate = "categoryContract"
+page = 2
+excerpt = "Category CAT-DESK is ordered under contract PO-9126."
+
+[roles.supplier]
+namespace = "https://kb.yunhezhiyuan.example/supplier/"
+identifier_type = "order"
+identifier = "DN-8451"
+formal_question = "订单 DN-8451 的发货数量是多少？"
+formal_answer = "订单 DN-8451 的发货数量为 18 units。"
+graph_question = "批次 BATCH-EAST 通过哪个订单关联到验收记录 ACC-EAST？"
+graph_answer = "批次 BATCH-EAST 对应订单 DN-8451，该订单关联到验收记录 ACC-EAST。"
+
+[roles.supplier.terms]
+PurchaseOrder = { kind = "class", label = "采购订单" }
+shippedQuantity = { kind = "attribute", label = "发货数量" }
+receiptWindow = { kind = "attribute", label = "签收周" }
+ShipmentBatch = { kind = "class", label = "发货批次" }
+batchOrder = { kind = "relation", label = "批次订单" }
+orderAcceptance = { kind = "relation", label = "订单验收" }
+
+[[roles.supplier.facts]]
+subject = "DN-8451"
+subject_type = "PurchaseOrder"
+predicate = "shippedQuantity"
+object = "18 units"
+page = 1
+excerpt = "Order DN-8451 ships 18 units."
+publish = true
+
+[[roles.supplier.facts]]
+subject = "DN-8451"
+subject_type = "PurchaseOrder"
+predicate = "receiptWindow"
+object = "Week 42"
+page = 2
+excerpt = "Order DN-8451 is due for receipt in Week 42."
+
+[[roles.supplier.edges]]
+source = { kind = "batch", key = "BATCH-EAST", label = "BATCH-EAST" }
+target = { kind = "order", key = "DN-8451", label = "DN-8451" }
+class = "ShipmentBatch"
+predicate = "batchOrder"
+page = 1
+excerpt = "Batch BATCH-EAST ships against order DN-8451."
+
+[[roles.supplier.edges]]
+source = { kind = "order", key = "DN-8451", label = "DN-8451" }
+target = { kind = "acceptance", key = "ACC-EAST", label = "ACC-EAST" }
+class = "PurchaseOrder"
+predicate = "orderAcceptance"
+page = 2
+excerpt = "Order DN-8451 is accepted under record ACC-EAST."

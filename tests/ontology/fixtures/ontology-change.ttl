@@ -1,0 +1,11 @@
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix fixture: <urn:yunhe:ontology-test:v1:> .
+
+fixture:InspectionReport a owl:Class ;
+    rdfs:label "质检报告"@zh ;
+    rdfs:comment "合成检验报告类。"@zh .
+
+fixture:inspectionMethod a owl:DatatypeProperty ;
+    rdfs:label "检验方法"@zh ;
+    rdfs:comment "记录合成检验的操作方式。"@zh .

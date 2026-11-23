@@ -1,0 +1,18 @@
+_defaults: &defaults
+  pubsub_backend: rabbitmq
+  rabbitmq_host: rabbitmq
+  concurrency: 1
+  model: ontology-fixed
+
+processors:
+  - class: trustgraph.model.text_completion.openai.Processor
+    params:
+      <<: *defaults
+      id: text-completion
+      url: http://fixture-model:18081/v1
+      api_key: ontology-fixture-local
+  - class: trustgraph.embeddings.ollama.Processor
+    params:
+      <<: *defaults
+      id: embeddings
+      ollama: http://fixture-model:18081
