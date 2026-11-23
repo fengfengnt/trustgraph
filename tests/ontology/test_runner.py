@@ -463,6 +463,12 @@ class HostRunnerTests(unittest.TestCase):
         self.assertEqual(host.read_json(private / "credentials.json"), {"auto": {}})
 
     def test_empty_segments_are_allocated_cleaned_and_merged_independently(self):
+        self.check_empty_segments(browser_cache=False)
+
+    def test_browser_segments_reuse_only_the_matching_local_runtime_image(self):
+        self.check_empty_segments(browser_cache=True)
+
+    def check_empty_segments(self, *, browser_cache):
         host = import_module("deploy.ontology-wsl.ontology_tests_host")
         state = Path(self.enterContext(tempfile.TemporaryDirectory()))
         owner = state / "empty" / "run-id"
@@ -497,11 +503,16 @@ class HostRunnerTests(unittest.TestCase):
         selected = select_cases([case("first", scope="empty"),
                                  replace(case("second", scope="empty", requires=("first",)), tags=("browser",))])
         image_builds = []
+        inspected = []
+        browser_runtime = "yunhezhiyuan-ontology-browser-deps:0.1.3"
 
         def docker(*arguments, env):
+            if arguments[:3] == ("docker", "image", "inspect"):
+                inspected.append(arguments[3:])
+                return 0 if browser_cache else 1
             image = env.get("ONTOLOGY_RUNNER_BUILD_TARGET"), env.get("ONTOLOGY_RUNNER_IMAGE_SUFFIX")
             if "build" in arguments:
-                image_builds.append(image)
+                image_builds.append((*image, env.get("ONTOLOGY_BROWSER_RUNTIME")))
                 return 0
             item = next(item for item in selected if item.case.id == arguments[arguments.index("--segment") + 1])
             self.assertEqual(image, ("browser", "-browser") if item.case.id == "second" else ("api", ""))
@@ -520,11 +531,13 @@ class HostRunnerTests(unittest.TestCase):
               patch.object(host, "bootstrap", side_effect=bootstrap), patch.object(host, "operation", side_effect=docker),
               patch.object(host, "project_scope"), patch.object(host, "stage_image"),
               patch.object(host, "stage_chrome_archive", return_value=True) as stage_chrome):
-            host.execute(selected, host.parse_args(["run"]), [], state, reports, report)
+            host.execute(selected, host.parse_args(["run"]), [], state, reports, report, version="0.1.3")
 
         self.assertEqual(report.exit_code, 0)
-        self.assertEqual(image_builds, [("api", ""), ("browser", "-browser")])
-        stage_chrome.assert_called_once()
+        self.assertEqual(inspected, [(browser_runtime,)])
+        self.assertEqual(image_builds, [("api", "", "browser-deps"),
+                                       ("browser", "-browser", browser_runtime if browser_cache else "browser-deps")])
+        self.assertEqual(stage_chrome.call_count, 0 if browser_cache else 1)
         self.assertEqual(len(set(allocations)), 2)
         self.assertEqual([result.allocation_id for result in report.cases], allocations)
         self.assertEqual([result.temporary_cleanup["database_dropped"] for result in report.cases], [True, True])

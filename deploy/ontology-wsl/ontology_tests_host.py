@@ -265,6 +265,7 @@ def execute(selected, args, filters, state, directory, report, *, version=None):
     env = {**os.environ, "ONTOLOGY_RUNNER_USER": f"{os.getuid()}:{os.getgid()}",
            "ONTOLOGY_RUNNER_CA": str(ca), "ONTOLOGY_RUNNER_RECOVERY_DIR": str(case_recovery),
            "ONTOLOGY_RUNNER_BUILD_TARGET": "api", "ONTOLOGY_RUNNER_IMAGE_SUFFIX": "",
+           "ONTOLOGY_BROWSER_RUNTIME": "browser-deps",
            "ONTOLOGY_VERSION": version or application_version(state)}
     command = compose_command(state)
     runner = [*command, "run", "--rm", "--no-deps", "--pull", "never", "-T", "test-runner"]
@@ -288,11 +289,15 @@ def execute(selected, args, filters, state, directory, report, *, version=None):
             target = run_env["ONTOLOGY_RUNNER_BUILD_TARGET"]
             if target in built:
                 return None
-            if target == "browser" and not chrome_staged:
-                archive = Path(os.getenv("ONTOLOGY_TEST_CHROME_ARCHIVE") or CHROME_ARCHIVE).expanduser()
-                chrome_staged = stage_chrome_archive(build, archive)
-                if not chrome_staged:
-                    return "ChromeArchiveUnavailable"
+            if target == "browser":
+                runtime = f"yunhezhiyuan-ontology-browser-deps:{run_env['ONTOLOGY_VERSION']}"
+                if operation("docker", "image", "inspect", runtime, env=run_env) == 0:
+                    run_env["ONTOLOGY_BROWSER_RUNTIME"] = runtime
+                elif not chrome_staged:
+                    archive = Path(os.getenv("ONTOLOGY_TEST_CHROME_ARCHIVE") or CHROME_ARCHIVE).expanduser()
+                    chrome_staged = stage_chrome_archive(build, archive)
+                    if not chrome_staged:
+                        return "ChromeArchiveUnavailable"
             if operation(*command, "build", "test-runner", env=run_env):
                 return "RunnerImageBuildFailed"
             built.add(target)

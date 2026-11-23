@@ -171,7 +171,8 @@ class BrowserSession:
 def _chrome(ctx):
     if not CHROME.is_file() or not CA.is_file() or os.getuid() == 0:
         raise EnvironmentBlocked("dedicated non-root Chrome and candidate CA are required")
-    with TemporaryDirectory(prefix="ontology-chrome-") as temporary:
+    # Chrome helpers may still release cache files while the container's /tmp is being discarded.
+    with TemporaryDirectory(prefix="ontology-chrome-", dir="/tmp", ignore_cleanup_errors=True) as temporary:
         home = Path(temporary)
         profile = home / "profile"
         nss = home / ".local/share/pki/nssdb"
@@ -308,7 +309,7 @@ def _browser_steps(ctx, cdp, scenario, session, steps):
     cdp.element("h1", "企业资料库")
     cdp.call("DOM.enable")
     root = cdp.call("DOM.getDocument")["root"]["nodeId"]
-    selector = 'section .page-heading input[type=file][accept=".pdf,application/pdf"]'
+    selector = '[role=tabpanel][aria-hidden=false] .page-heading input[type=file][accept=".pdf,application/pdf"]'
     file_input = _wait(lambda: cdp.call("DOM.querySelector", nodeId=root, selector=selector)["nodeId"],
                        "document library file input missing")
     since = len(cdp.responses)

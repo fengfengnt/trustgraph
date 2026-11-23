@@ -8,6 +8,7 @@ services:
       target: "${ONTOLOGY_RUNNER_BUILD_TARGET:-api}"
       args:
         ONTOLOGY_VERSION: "${ONTOLOGY_VERSION:-wsl-test-rc}"
+        ONTOLOGY_BROWSER_RUNTIME: "${ONTOLOGY_BROWSER_RUNTIME:-browser-deps}"
     user: "${ONTOLOGY_RUNNER_USER:?}"
     read_only: true
     tmpfs: ["/tmp:mode=1777"]
