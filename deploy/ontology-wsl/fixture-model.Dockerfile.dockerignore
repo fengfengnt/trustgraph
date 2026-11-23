@@ -1,5 +1,6 @@
 **
 !fixture_model.py
+!live_model.py
 !fixtures.py
 !fixtures/
 !fixtures/manifest.toml

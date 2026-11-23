@@ -2,7 +2,7 @@ ARG ONTOLOGY_VERSION=wsl-test-rc
 FROM yunhezhiyuan-ontology-backend:${ONTOLOGY_VERSION}
 
 ENV PYTHONPATH=/app:/app/ontology-tests
-COPY --chmod=0644 fixture_model.py fixtures.py /app/ontology-tests/
+COPY --chmod=0644 fixture_model.py live_model.py fixtures.py /app/ontology-tests/
 COPY --chmod=0644 fixtures/manifest.toml fixtures/*.pdf fixtures/*.owl fixtures/*.ttl /app/ontology-tests/fixtures/
 
 USER 0:0

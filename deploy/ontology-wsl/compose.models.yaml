@@ -19,6 +19,18 @@ x-worker: &worker
   command: [python, -m, document_worker]
   mem_limit: 512m
 
+x-live-egress: &live-egress
+  image: "yunhezhiyuan-ontology-fixture-model:${ONTOLOGY_VERSION:-wsl-test-rc}"
+  restart: unless-stopped
+  networks: [ontology-test]
+  command: [python, -m, uvicorn, "live_model:app", --host, 0.0.0.0, --port, "18081"]
+  mem_limit: 256m
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18081/healthz', timeout=3).close()"]
+    interval: 5s
+    timeout: 4s
+    retries: 8
+
 services:
   fixture-model:
     image: "yunhezhiyuan-ontology-fixture-model:${ONTOLOGY_VERSION:-wsl-test-rc}"
@@ -53,7 +65,14 @@ services:
   tg-model-live-manual:
     <<: *model-group
     profiles: [live-manual]
-    command: [text-completion-openai, --id, text-completion-live-manual, --pubsub-backend, rabbitmq, --rabbitmq-host, rabbitmq, --log-level, WARNING]
+    command: [text-completion-openai, --id, text-completion-live-manual, --url, "http://live-egress-manual:18081/v1", --pubsub-backend, rabbitmq, --rabbitmq-host, rabbitmq, --log-level, WARNING]
+    depends_on:
+      live-egress-manual:
+        condition: service_healthy
+
+  live-egress-manual:
+    <<: *live-egress
+    profiles: [live-manual]
     env_file:
       - path: "${ONTOLOGY_TEST_STATE_DIR:?}/live-manual.env"
         format: raw
@@ -62,7 +81,14 @@ services:
   tg-model-live-auto:
     <<: *model-group
     profiles: [live-auto]
-    command: [text-completion-openai, --id, text-completion-live-auto, --pubsub-backend, rabbitmq, --rabbitmq-host, rabbitmq, --log-level, WARNING]
+    command: [text-completion-openai, --id, text-completion-live-auto, --url, "http://live-egress-auto:18081/v1", --pubsub-backend, rabbitmq, --rabbitmq-host, rabbitmq, --log-level, WARNING]
+    depends_on:
+      live-egress-auto:
+        condition: service_healthy
+
+  live-egress-auto:
+    <<: *live-egress
+    profiles: [live-auto]
     env_file:
       - path: "${ONTOLOGY_TEST_STATE_DIR:?}/live-auto.env"
         format: raw

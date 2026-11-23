@@ -47,13 +47,16 @@ def check_model(body):
         raise UnmatchedRequest("Unknown fixed model")
 
 
-def extract(payload):
-    raw_pages = payload["pages"]
+def physical_pages(raw_pages):
     if (not isinstance(raw_pages, list) or not 1 <= len(raw_pages) <= 8
             or any(type(page["page"]) is not int or page["page"] != number
                    or not isinstance(page["text"], str) for number, page in enumerate(raw_pages, 1))):
         raise UnmatchedRequest("Invalid physical page list")
-    pages = {page["page"]: " ".join(page["text"].split()) for page in raw_pages}
+    return {page["page"]: " ".join(page["text"].split()) for page in raw_pages}
+
+
+def extract(payload):
+    pages = physical_pages(payload["pages"])
     cases = [case for case in MANIFEST["cases"].values()
              if re.search(r"(?<!\S)" + re.escape(case["marker"]) + r"(?!\S)", pages[1])]
     if len(cases) != 1:
@@ -91,13 +94,7 @@ def answer(system, payload):
 def complete(body: dict):
     check_model(body)
     try:
-        messages = body["messages"]
-        if len(messages) != 1 or messages[0]["role"] != "user" or body.get("stream", False):
-            raise UnmatchedRequest("Expected one non-streaming user message")
-        content = messages[0]["content"]
-        if len(content) != 1 or content[0]["type"] != "text":
-            raise UnmatchedRequest("Expected one text content part")
-        system, prompt = content[0]["text"].split("\n\n", 1)
+        system, prompt = chat_request(body)
         payload = json.loads(prompt)
         if system == EXTRACT_PROMPT:
             result = extract(payload)
@@ -119,6 +116,16 @@ def complete(body: dict):
         "usage": {"prompt_tokens": input_tokens, "completion_tokens": output_tokens,
                   "total_tokens": input_tokens + output_tokens},
     }
+
+
+def chat_request(body):
+    messages = body["messages"]
+    if len(messages) != 1 or messages[0]["role"] != "user" or body.get("stream", False):
+        raise UnmatchedRequest("Expected one non-streaming user message")
+    content = messages[0]["content"]
+    if len(content) != 1 or content[0]["type"] != "text":
+        raise UnmatchedRequest("Expected one text content part")
+    return content[0]["text"].split("\n\n", 1)
 
 
 @app.post("/api/show")

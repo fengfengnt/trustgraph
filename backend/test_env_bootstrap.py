@@ -133,7 +133,7 @@ def fixed_targets(settings):
     return selected
 
 
-def empty_settings(state, run_id, *, create=False):
+def empty_settings(state, run_id, *, create=False, cleanup=False):
     if not run_id or not re.fullmatch(r"[a-z0-9][a-z0-9_]{0,31}", run_id):
         raise FixtureBlocked("空环境需要 1 至 32 位小写字母、数字或下划线的 run-id")
     directory = state / "empty"
@@ -153,18 +153,62 @@ def empty_settings(state, run_id, *, create=False):
         path = directory / f"{key}-password"
         if create and not path.exists():
             atomic_write(path, secrets.token_urlsafe(32) + "\n")
-        passwords[key] = _private_text(path, "空环境账号密码", {0o600}).removesuffix("\n")
+        passwords[key] = ("" if cleanup and not path.exists()
+                          else _private_text(path, "空环境账号密码", {0o600}).removesuffix("\n"))
     suffix = sha256(run_id.encode()).hexdigest()[:12]
     companies = tuple(
         CompanyConfig(f"empty-{role}", f"空环境{role}", role, f"empty-{suffix}-{role}",
                       (AdminConfig(f"empty-{role}-admin", "空环境企业管理员", passwords[role]),))
         for role in ("buyer", "supplier")
     )
-    return LaneConfig("empty", ORIGINS["empty"], f"ontology_empty_{run_id}",
-                      AdminConfig("empty-admin", "空环境平台管理员", passwords["platform"]), companies)
+    settings = LaneConfig("empty", ORIGINS["empty"], f"ontology_empty_{run_id}",
+                          AdminConfig("empty-admin", "空环境平台管理员", passwords["platform"]), companies)
+    if create:
+        if allocation(state, settings, create=True)["cleaning"]:
+            raise FixtureBlocked("此空环境轮次正等待清理")
+    return settings
+
+
+def save_allocation(state, record):
+    atomic_write(state / "empty" / "allocation.json", json.dumps(record, sort_keys=True) + "\n")
+
+
+def allocation(state, settings, *, create=False):
+    if settings.lane != "empty":
+        raise FixtureBlocked("只能处理临时空环境的归属")
+    path = state / "empty" / "allocation.json"
+    expected = {"database_id": settings.database,
+                "workspace_plan": {company.id: company.workspace for company in settings.companies}}
+    if not path.exists() and create:
+        save_allocation(state, {**expected, "allocation_id": secrets.token_hex(16), "workspace_claims": [],
+                                "role_intent": False, "database_intent": False,
+                                "cleaning": False, "database_dropped": False, "role_dropped": False,
+                                "workspaces": {}})
+    record = json.loads(_private_text(path, "空环境归属记录", {0o600}))
+    if any(record.get(key) != value for key, value in expected.items()):
+        raise FixtureBlocked("空环境归属记录与当前轮次不匹配")
+    return record
+
+
+def empty_pg_scope(conn, settings, record):
+    name = settings.database
+    role = conn.execute("SELECT shobj_description(oid,'pg_authid') FROM pg_roles WHERE rolname=%s", (name,)).fetchone()
+    database = conn.execute("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=%s", (name,)).fetchone()
+    if (role and (not record["role_intent"] or role != (postgres_owner(settings, record),))
+            or database and (not record["database_intent"] or database != (name,) or not role)
+            or role and record["role_dropped"] or database and record["database_dropped"]):
+        raise FixtureBlocked("同名 PostgreSQL 对象的所有权与空环境轮次不匹配")
+    return bool(role), bool(database)
+
+
+def postgres_owner(settings, record):
+    return f"ontology-test:{settings.database}:{record['allocation_id']}"
 
 
 def empty_database(state, settings, secrets_env):
+    record = allocation(state, settings)
+    if record["cleaning"]:
+        raise FixtureBlocked("此空环境轮次正等待清理")
     directory = state / "empty"
     password_file = directory / "database-password"
     if not password_file.exists():
@@ -172,20 +216,22 @@ def empty_database(state, settings, secrets_env):
     password = _private_text(password_file, "空环境数据库密码", {0o600}).strip()
     name = sql.Identifier(settings.database)
     with postgres_admin(secrets_env) as conn:
-        exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (settings.database,)).fetchone()
-        if exists:
+        role, database = empty_pg_scope(conn, settings, record)
+        if role:
             with psycopg.connect(host="postgres", dbname="postgres", user=settings.database,
                                  password=password, connect_timeout=5):
                 pass
         else:
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(name, sql.Literal(password)))
-        if not conn.execute("SELECT 1 FROM pg_database WHERE datname=%s", (settings.database,)).fetchone():
+            record["role_intent"] = True
+            save_allocation(state, record)
+            with conn.transaction():
+                conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(name, sql.Literal(password)))
+                conn.execute(sql.SQL("COMMENT ON ROLE {} IS {}").format(
+                    name, sql.Literal(postgres_owner(settings, record))))
+        if not database:
+            record["database_intent"] = True
+            save_allocation(state, record)
             conn.execute(sql.SQL("CREATE DATABASE {} OWNER {} TEMPLATE template0").format(name, name))
-        owner = conn.execute("""
-            SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname=%s
-        """, (settings.database,)).fetchone()
-        if owner != (settings.database,):
-            raise FixtureBlocked("空数据库所有者与当前轮次不匹配")
         conn.execute(sql.SQL("REVOKE CONNECT ON DATABASE {} FROM PUBLIC").format(name))
     return password
 
@@ -199,6 +245,18 @@ def binding_probe(binding):
     result = probe_workspace(binding)
     if not result.ready:
         raise FixtureBlocked(f"{binding.company_id} Workspace 探针失败 ({', '.join(result.failures)})")
+
+
+def claim_workspace(state, settings, company):
+    record = allocation(state, settings)
+    if company.workspace in record["workspace_claims"]:
+        return
+    system = _Gateway(GATEWAY_URL, _read_token(state / "trustgraph-admin-token"))
+    known = system.post("iam", "list-workspaces").get("workspaces") or []
+    if any(item["id"] == company.workspace for item in known):
+        raise FixtureBlocked("同名 TrustGraph Workspace 已存在，不能接管")
+    record["workspace_claims"].append(company.workspace)
+    save_allocation(state, record)
 
 
 def setup_fixed(state, settings):
@@ -231,6 +289,8 @@ def setup_fixed(state, settings):
         "GRAPH_ENABLED_COMPANIES": " ".join(graph), "GRAPH_FIXTURE_COMPANIES": " ".join(graph),
     }
     for company in provision.companies:
+        if settings.lane == "empty":
+            claim_workspace(state, settings, company)
         binding = ensure_workspace(provision, company)
         binding_probe(binding)
         runtime.update(binding.runtime_env())
@@ -283,7 +343,11 @@ def seed(state, settings):
         else:
             for company in settings.companies:
                 login(stack, settings, company.admins[0], company.id)
-    write_ready(state, settings)
+
+
+def config_stamp(settings, credentials):
+    captured = {"settings": asdict(settings), "live": asdict(credentials) if credentials else None}
+    return sha256(json.dumps(captured, sort_keys=True).encode()).hexdigest() + "\n"
 
 
 def ensure_live_flow(state, settings, company, credentials):
@@ -308,17 +372,21 @@ def ensure_live_flow(state, settings, company, credentials):
         raise FixtureBlocked("真实 Flow 的独立生成模型或固定嵌入不匹配")
 
 
-def queue_idle(runtime):
-    with psycopg.connect(runtime["DATABASE_URL"], connect_timeout=5) as conn:
-        states = [row[0] for row in conn.execute("""
+def check_queued(conn):
+    states = [row[0] for row in conn.execute("""
             SELECT status FROM document_jobs WHERE status IN ('queued', 'running')
             UNION SELECT result->>'extractionStatus' FROM document_jobs
               WHERE result->>'extractionStatus' IN ('queued', 'running')
             UNION SELECT status FROM document_search_state WHERE status='indexing'
             UNION SELECT 'queued' FROM graph_index_queue
             UNION SELECT status FROM graph_index_runs WHERE status='building'
-        """).fetchall()]
+    """).fetchall()]
     require_live_mode(scoped_configured=True, job_states=states)
+
+
+def queue_idle(runtime):
+    with psycopg.connect(runtime["DATABASE_URL"], connect_timeout=5) as conn:
+        check_queued(conn)
 
 
 def switch_live(state, settings, credentials):
@@ -330,7 +398,8 @@ def switch_live(state, settings, credentials):
         prefix = "TRUSTGRAPH_" if company.id == "buyer" else "TRUSTGRAPH_" + company.id.replace("-", "_").upper() + "_"
         runtime[prefix + "FLOW"] = LIVE_FLOW
     write_env(state / f"live-{settings.lane}.env",
-              {"OPENAI_BASE_URL": credentials.base_url, "OPENAI_TOKEN": credentials.api_key})
+              {"OPENAI_BASE_URL": credentials.base_url, "OPENAI_TOKEN": credentials.api_key,
+               "ONTOLOGY_LIVE_MODEL": credentials.model})
     write_env(runtime_path, runtime)
     atomic_write(state / settings.lane / "mode", "live\n")
 
@@ -341,35 +410,56 @@ def cleanup_scope(state, settings, run_id):
         raise FixtureBlocked("清理需要当前轮次的空环境归属记录")
     if (directory / "run-id").read_text(encoding="utf-8").strip() != run_id:
         raise FixtureBlocked("空环境归属与清理轮次不匹配")
-    runtime = read_env(state / "empty.env")
-    dsn = conninfo_to_dict(runtime["DATABASE_URL"])
-    if not (dsn.get("host") == "postgres" and dsn.get("dbname") == dsn.get("user") == settings.database
-            == runtime["ONTOLOGY_TEST_DATABASE"] == runtime["ONTOLOGY_TEST_DB_USER"]):
-        raise FixtureBlocked("空环境数据库配置与清理归属不匹配")
-    with psycopg.connect(runtime["DATABASE_URL"], connect_timeout=5) as conn:
-        if (conn.execute("SELECT current_database(), current_user").fetchone() != (settings.database,) * 2
-                or conn.execute("SELECT lane, origin FROM test_env_identity_lane").fetchone()
-                != ("empty", settings.origin)
-                or set(conn.execute("SELECT company_id, workspace FROM test_env_company_identity").fetchall())
-                != {(company.id, company.workspace) for company in settings.companies}):
-            raise FixtureBlocked("空环境数据库或 Workspace 与清理归属不匹配")
-    queue_idle(runtime)
+    record = allocation(state, settings, create=True)
+    secrets_env = read_env(state / "compose.env")
+    runtime_path = state / "empty.env"
+    if runtime_path.exists():
+        runtime = read_env(runtime_path)
+        target = conninfo_to_dict(runtime["DATABASE_URL"])
+        if (target.get("host") != "postgres" or target.get("dbname") != settings.database
+                or target.get("user") != settings.database
+                or runtime["ONTOLOGY_TEST_DATABASE"] != settings.database
+                or runtime["ONTOLOGY_TEST_DB_USER"] != settings.database):
+            raise FixtureBlocked("空环境运行配置与清理归属不匹配")
+    with postgres_admin(secrets_env) as conn:
+        _, database = empty_pg_scope(conn, settings, record)
+    if database:
+        password = _private_text(directory / "database-password", "空环境数据库密码", {0o600}).strip()
+        with psycopg.connect(host="postgres", dbname=settings.database, user=settings.database,
+                             password=password, connect_timeout=5) as conn:
+            if conn.execute("SELECT current_database(), current_user").fetchone() != (settings.database,) * 2:
+                raise FixtureBlocked("空环境数据库实际连接与清理归属不匹配")
+            initialized = conn.execute("SELECT to_regclass('test_env_identity_lane')").fetchone()[0] is not None
+            if initialized:
+                if (conn.execute("SELECT lane, origin FROM test_env_identity_lane").fetchone()
+                        != ("empty", settings.origin)
+                        or dict(conn.execute("SELECT company_id, workspace FROM test_env_company_identity").fetchall())
+                        != record["workspace_plan"]):
+                    raise FixtureBlocked("空环境数据库应用归属与清理轮次不匹配")
+                check_queued(conn)
+            elif runtime_path.exists():
+                raise FixtureBlocked("已启用空环境缺少完整应用归属")
     token = _read_token(state / "trustgraph-admin-token")
     system = _Gateway(GATEWAY_URL, token)
+    known = {item["id"]: item for item in system.post("iam", "list-workspaces").get("workspaces") or []}
     owned = []
     for company in settings.companies:
         reference = {"workspace_record": {"id": company.workspace}}
-        workspace = system.post("iam", "get-workspace", **reference)["workspace"]
-        if workspace["name"] != f"ontology-test:{settings.database}:{company.id}":
+        workspace = known.get(company.workspace)
+        if workspace is None:
+            continue
+        if (company.workspace not in record["workspace_claims"]
+                or workspace["name"] != f"ontology-test:{settings.database}:{company.id}"):
             raise FixtureBlocked("TrustGraph Workspace 与清理归属不匹配")
         scoped = _Gateway(GATEWAY_URL, token, company.workspace)
         if not workspace["enabled"]:
             owned.append((company, reference, scoped, (), (), False))
             continue
         users = scoped.post("iam", "list-users").get("users") or []
-        if len(users) != 1 or users[0]["username"] != _writer_name(company.workspace) or users[0]["roles"] != ["writer"]:
+        if len(users) > 1 or (users and (users[0]["username"] != _writer_name(company.workspace)
+                                       or users[0]["roles"] != ["writer"])):
             raise FixtureBlocked("空 Workspace 中存在未知 IAM 用户")
-        keys = scoped.post("iam", "list-api-keys", user_id=users[0]["id"]).get("api_keys") or []
+        keys = (scoped.post("iam", "list-api-keys", user_id=users[0]["id"]).get("api_keys") or []) if users else []
         if any(key["name"] != "ontology-test" for key in keys):
             raise FixtureBlocked("空 Workspace 中存在未知 IAM 密钥")
         flows = scoped.post("flow", "list-flows").get("flow-ids") or []
@@ -378,14 +468,21 @@ def cleanup_scope(state, settings, run_id):
         if not set(flows) <= _blueprints().keys() or not set(collections) <= set(COLLECTIONS):
             raise FixtureBlocked("空 Workspace 中存在未知 Flow 或集合")
         owned.append((company, reference, scoped, flows, collections, True))
-    return system, owned
+    return record, secrets_env, system, owned
 
 
 def cleanup_empty(state, settings, run_id):
-    system, workspaces = cleanup_scope(state, settings, run_id)
-    results = []
+    record, secrets_env, system, workspaces = cleanup_scope(state, settings, run_id)
+    record["cleaning"] = True
+    save_allocation(state, record)
     for company, reference, scoped, flows, collections, enabled in workspaces:
+        progress = record["workspaces"].setdefault(company.workspace, {
+            "workspaceId": company.workspace, "collection_targets": [], "collections_removed": [],
+            "workspace_disabled": False, "physical_purge_verified": False,
+        })
         if enabled:
+            progress["collection_targets"] = sorted(set(progress["collection_targets"]) | set(collections))
+            save_allocation(state, record)
             for collection in collections:
                 scoped.post("collection-management", "delete-collection", collection=collection)
             for flow in flows:
@@ -393,31 +490,50 @@ def cleanup_empty(state, settings, run_id):
             if (scoped.post("collection-management", "list-collections").get("collections")
                     or scoped.post("flow", "list-flows").get("flow-ids")):
                 raise FixtureBlocked("空 Workspace 的 Flow 或集合仍在活动")
+            progress["collections_removed"] = progress["collection_targets"]
+            save_allocation(state, record)
             system.post("iam", "disable-workspace", **reference)
         if system.post("iam", "get-workspace", **reference)["workspace"]["enabled"]:
             raise FixtureBlocked("空 Workspace 未停用")
         token = state / f"writer-{company.workspace}.token"
         token.unlink(missing_ok=True)
-        results.append({"workspaceId": company.workspace, "collections_removed": sorted(collections),
-                        "workspace_disabled": True, "physical_purge_verified": False})
+        progress["workspace_disabled"] = True
+        save_allocation(state, record)
     name = sql.Identifier(settings.database)
-    with postgres_admin(read_env(state / "compose.env")) as conn:
-        conn.execute(sql.SQL("DROP DATABASE {}").format(name))
-        conn.execute(sql.SQL("DROP ROLE {}").format(name))
+    with postgres_admin(secrets_env) as conn:
+        role, database = empty_pg_scope(conn, settings, record)
+        if database:
+            conn.execute(sql.SQL("DROP DATABASE {}").format(name))
+        record["database_dropped"] = True
+        save_allocation(state, record)
+        if role:
+            conn.execute(sql.SQL("DROP ROLE {}").format(name))
+        record["role_dropped"] = True
+        save_allocation(state, record)
+    results = [{key: row[key] for key in ("workspaceId", "collections_removed", "workspace_disabled",
+                                          "physical_purge_verified")}
+               for row in record["workspaces"].values()]
+    if any(not row["workspace_disabled"] for row in results):
+        raise FixtureBlocked("空 Workspace 清理未完成")
     atomic_write(state / f"empty-cleanup-{run_id}.json",
                  json.dumps({"run_id": run_id, "database_id": settings.database, "database_dropped": True,
                              "role_dropped": True, "workspaces": results}) + "\n")
+    cleanup_files(state)
+
+
+def cleanup_files(state):
     directory = state / "empty"
     for path in (state / "empty.env", directory / "database-password", directory / "ready.json",
                  directory / "platform-password", directory / "buyer-password", directory / "supplier-password",
-                 directory / "mode", directory / "run-id"):
+                 directory / "mode", directory / "config-stamp", directory / "paused-ready.json",
+                 directory / "allocation.json", directory / "run-id"):
         path.unlink(missing_ok=True)
 
 
 def cli():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["preflight", "prepare", "seed", "check-idle", "switch-live", "ready",
-                                           "verify", "check-cleanup", "cleanup"])
+                                           "verify", "unchanged", "record-config", "check-cleanup", "cleanup"])
     parser.add_argument("lane", choices=ORIGINS)
     parser.add_argument("--mode", choices=["fixed", "live"], default="fixed")
     parser.add_argument("--run-id")
@@ -425,13 +541,30 @@ def cli():
     try:
         state = Path(os.environ["ONTOLOGY_TEST_STATE_DIR"])
         if args.lane == "empty":
-            settings = empty_settings(state, args.run_id, create=args.action == "preflight")
+            cleanup = args.action in ("cleanup", "check-cleanup")
+            if cleanup and args.run_id and re.fullmatch(r"[a-z0-9][a-z0-9_]{0,31}", args.run_id):
+                transcript = state / f"empty-cleanup-{args.run_id}.json"
+                if transcript.is_file():
+                    pointer = state / "empty" / "run-id"
+                    if pointer.exists() and pointer.read_text(encoding="utf-8").strip() != args.run_id:
+                        raise FixtureBlocked("空环境清理记录不属于当前挂载")
+                    result = json.loads(_private_text(transcript, "空环境完成记录", {0o600}))
+                    if (result["run_id"], result["database_id"], result["database_dropped"], result["role_dropped"]) != (
+                        args.run_id, "ontology_empty_" + args.run_id, True, True,
+                    ):
+                        raise FixtureBlocked("空环境清理记录不完整")
+                    if args.action == "cleanup" and pointer.exists():
+                        cleanup_files(state)
+                    return
+            settings = empty_settings(state, args.run_id, create=args.action == "preflight", cleanup=cleanup)
         else:
             if args.action == "preflight":
                 install_example(state)
             settings = getattr(load_config(state / "test-config.toml"), args.lane)
         if args.mode == "live" or args.action == "switch-live":
             credentials = live_credentials(state, args.lane)
+        else:
+            credentials = None
         if args.action == "prepare":
             setup_fixed(state, settings)
         elif args.action == "seed":
@@ -444,6 +577,13 @@ def cli():
             write_ready(state, settings)
         elif args.action == "verify":
             verify_https(settings)
+        elif args.action in ("unchanged", "record-config"):
+            stamp = state / settings.lane / "config-stamp"
+            expected = config_stamp(settings, credentials)
+            if args.action == "record-config":
+                atomic_write(stamp, expected)
+            elif not stamp.is_file() or stamp.read_text(encoding="utf-8") != expected:
+                raise SystemExit(1)
         elif args.action == "check-cleanup":
             cleanup_scope(state, settings, args.run_id)
         elif args.action == "cleanup":

@@ -13,22 +13,38 @@ role = "buyer"
 pdf = "buyer-primary.pdf"
 marker = "Ontology fixture: V1-BUYER-PRIMARY"
 graph = true
+docling_page_hashes = [
+  "75d897cded3c3cdc8436504a5f7101039e860d6a974ff3cea2006d0f5b9469a9",
+  "75493c3c8cab165b3480e27a710ef1131feb4f391a7e5326f75778fc5ecd68ee",
+]
 
 [cases.buyer-peer]
 role = "buyer"
 pdf = "buyer-peer.pdf"
 marker = "Ontology fixture: V1-BUYER-PEER"
+docling_page_hashes = [
+  "f6016c6fc5543952d466a958e965e4a2b553c7c5ab1c55952972e84fa33782b1",
+  "dea1894a024a2a6135fc9b5aa21f6082c731d72f1cfd403141347f86ee179a83",
+]
 
 [cases.supplier-primary]
 role = "supplier"
 pdf = "supplier-primary.pdf"
 marker = "Ontology fixture: V1-SUPPLIER-PRIMARY"
 graph = true
+docling_page_hashes = [
+  "5967367f33a5902b17751e892cf16460b94fc95d51a804e555ee90cbafc07f81",
+  "912fe6e18587e885b8ff7b125010253514dda88e6ddb64339c0c8bfd643d1ec7",
+]
 
 [cases.supplier-peer]
 role = "supplier"
 pdf = "supplier-peer.pdf"
 marker = "Ontology fixture: V1-SUPPLIER-PEER"
+docling_page_hashes = [
+  "6c46e4d0435e167ee5045e1e7871d4be063b514c3429b89852e27a8b01a5a473",
+  "2f94b457a21afbee6cdb3b36f8dcf3904548c19de4e34223711b011b9cbc25bc",
+]
 
 [roles.buyer]
 namespace = "https://kb.yunhezhiyuan.example/buyer/"

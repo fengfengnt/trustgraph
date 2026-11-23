@@ -1,7 +1,13 @@
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import sys
 import unittest
+from unittest.mock import patch
 from uuid import NAMESPACE_URL, uuid5
 
 from fastapi.testclient import TestClient
@@ -205,3 +211,209 @@ class TestFixturePreparation(unittest.TestCase):
             with self.subTest(state=state), self.assertRaises(FixtureBlocked):
                 require_live_mode(scoped_configured=True, job_states=(state,))
         require_live_mode(scoped_configured=True, job_states=("failed", "succeeded"))
+
+    def test_empty_cleanup_replays_after_database_drop_without_runtime_env(self):
+        from contextlib import nullcontext
+        from test_env_bootstrap import allocation, atomic_write, cleanup_empty, empty_settings
+        from test_env_bootstrap import postgres_owner, save_allocation
+
+        with TemporaryDirectory() as directory:
+            state = Path(directory)
+            settings = empty_settings(state, "interrupted", create=True)
+            database = settings.database
+            record = allocation(state, settings)
+            record.update(role_intent=True, database_intent=True)
+            save_allocation(state, record)
+            atomic_write(state / "compose.env", "ONTOLOGY_POSTGRES_PASSWORD=synthetic\n")
+            atomic_write(state / "empty" / "database-password", "synthetic\n")
+            manager = SimpleNamespace(database=True, role=True, drop_role_fails=True, drops=[])
+
+            def execute(statement, parameters=None):
+                query = statement if isinstance(statement, str) else statement.as_string()
+                if query.startswith("SELECT shobj_description"):
+                    self.assertEqual(parameters, (database,))
+                    row = (postgres_owner(settings, record),) if manager.role else None
+                elif query.startswith("SELECT pg_get_userbyid"):
+                    self.assertEqual(parameters, (database,))
+                    row = (database,) if manager.database else None
+                elif query.startswith("SELECT current_database()"):
+                    row = (database, database)
+                elif query.startswith("SELECT to_regclass"):
+                    row = (None,)
+                elif query == f'DROP DATABASE "{database}"':
+                    self.assertTrue(manager.database)
+                    manager.database = False
+                    manager.drops.append("database")
+                    row = None
+                elif query == f'DROP ROLE "{database}"':
+                    if manager.drop_role_fails:
+                        raise RuntimeError("interrupted")
+                    manager.role = False
+                    manager.drops.append("role")
+                    row = None
+                else:
+                    self.fail(query)
+                return SimpleNamespace(fetchone=lambda: row)
+
+            connection = SimpleNamespace(execute=execute)
+            system = SimpleNamespace(post=lambda *_args, **_kwargs: {"workspaces": []})
+            with (patch("test_env_bootstrap.postgres_admin", side_effect=lambda _: nullcontext(connection)),
+                  patch("test_env_bootstrap.psycopg.connect", side_effect=lambda **_: nullcontext(connection)),
+                  patch("test_env_bootstrap._read_token", return_value="synthetic"),
+                  patch("test_env_bootstrap._Gateway", return_value=system)):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    cleanup_empty(state, settings, "interrupted")
+                progress = allocation(state, settings)
+                self.assertTrue(progress["cleaning"] and progress["database_dropped"])
+                self.assertFalse(progress["role_dropped"])
+                manager.drop_role_fails = False
+                cleanup_empty(state, settings, "interrupted")
+            self.assertEqual(manager.drops, ["database", "role"])
+            transcript = json.loads((state / "empty-cleanup-interrupted.json").read_text())
+            self.assertEqual(transcript["database_id"], database)
+            self.assertTrue(transcript["database_dropped"] and transcript["role_dropped"])
+            self.assertFalse((state / "empty" / "run-id").exists())
+
+    def test_empty_cleanup_refuses_role_without_allocation_ownership(self):
+        from fixtures import FixtureBlocked
+        from test_env_bootstrap import allocation, empty_pg_scope, empty_settings
+        with TemporaryDirectory() as directory:
+            state = Path(directory)
+            settings = empty_settings(state, "collision", create=True)
+            rows = iter([("some-other-owner",), (settings.database,)])
+            connection = SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchone=lambda: next(rows)))
+            with self.assertRaises(FixtureBlocked):
+                empty_pg_scope(connection, settings, allocation(state, settings))
+
+    def test_idle_failure_restores_admission_without_stopping_worker(self):
+        bash = (Path(os.getenv("ProgramFiles", "C:/Program Files")) / "Git/bin/bash.exe"
+                if os.name == "nt" else shutil.which("bash"))
+        if not bash or not Path(bash).is_file():
+            self.skipTest("requires local Bash")
+        script = ONTOLOGY.parents[1] / "deploy/ontology-wsl/ontology-wsl"
+        source = script.read_text(encoding="utf-8")
+        guard = source[source.index("pause_admission()"):source.index("\npublish_ready()")]
+        control = """
+api=auto-api lane=auto ready=ready.json paused_ready=paused.json
+running_container() { echo existing-api; }
+dc() { printf '%s %s\\n' "$1" "$*" >>events; }
+bootstrap() {
+  [[ "$1" == check-idle && ! -e "$ready" && -f "$paused_ready" ]] || exit 7
+  printf '%s\\n' 'checked while closed' >>events
+  return 2
+}
+blocked() { exit 2; }
+"""
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            marker = root / "ready.json"
+            marker.write_text("known-ready", encoding="utf-8")
+            outcome = subprocess.run([bash, "-s"], input=control + guard + "\npause_admission check-idle\n",
+                                     text=True, cwd=root, capture_output=True, timeout=15)
+            self.assertEqual(outcome.returncode, 2, outcome.stderr)
+            self.assertEqual(marker.read_text(), "known-ready")
+            self.assertEqual((root / "events").read_text().splitlines(), [
+                "stop stop --timeout 125 auto-api", "checked while closed", "start start auto-api",
+            ])
+
+
+class TestLiveEgress(unittest.TestCase):
+    def setUp(self):
+        from live_model import app
+        self.client = TestClient(app)
+        self.addCleanup(self.client.close)
+        patcher = patch.dict("os.environ", {
+            "ONTOLOGY_LIVE_MODEL": "approved-model",
+            "OPENAI_BASE_URL": "https://unit.test/v1",
+            "OPENAI_TOKEN": "synthetic-key",
+        })
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_egress_only_sends_exact_synthetic_document(self):
+        pdf = PdfReader(ONTOLOGY / "fixtures" / "buyer-primary.pdf")
+        pages = [{"page": i, "text": page.extract_text()} for i, page in enumerate(pdf.pages, 1)]
+        class_iri = "https://kb.yunhezhiyuan.example/buyer/ProcurementContract"
+        tbox = [{"iri": class_iri, "kind": "class", "label": "Private text"},
+                {"iri": "https://kb.yunhezhiyuan.example/buyer/quantity", "kind": "attribute"},
+                {"iri": "https://kb.yunhezhiyuan.example/buyer/deliveryWindow", "kind": "attribute"},
+                {"iri": "urn:private", "kind": "class", "definition": "Hidden user data"}]
+        with patch("live_model.httpx.post") as outbound:
+            for rejected in ([{**pages[0], "text": pages[0]["text"] + " Hidden appendix"}, pages[1]],
+                             [*pages, {"page": 3, "text": "Hidden document"}]):
+                reply = self.client.post("/v1/chat/completions", json=chat(
+                    EXTRACT_PROMPT, {"tbox": tbox, "pages": rejected}, "approved-model"))
+                self.assertEqual(reply.status_code, 400)
+            outbound.assert_not_called()
+            outbound.return_value = httpx.Response(200, request=httpx.Request("POST", "https://unit.test"),
+                                                  json={"choices": [{"message": {"content": '{"facts":[]}'}}]})
+            reply = self.client.post("/v1/chat/completions", json=chat(
+                EXTRACT_PROMPT, {"tbox": tbox, "pages": pages}, "approved-model"))
+            self.assertEqual(reply.status_code, 200, reply.text)
+            outgoing = outbound.call_args.kwargs["json"]["messages"][0]["content"]
+            self.assertIn("PO-9126", outgoing)
+            for text in ("Private text", "Hidden user data", "urn:private"):
+                self.assertNotIn(text, outgoing)
+            generated = "PO-AUTO-0123456789AB"
+            stamped = [{**page, "text": page["text"].replace("PO-9126", generated)
+                        .replace("Synthetic ontology acceptance data", "")} for page in pages]
+            wrong = [stamped[0], {**stamped[1], "text": stamped[1]["text"].replace(generated, "PO-9126")}]
+            outbound.reset_mock()
+            self.assertEqual(self.client.post("/v1/chat/completions", json=chat(
+                EXTRACT_PROMPT, {"tbox": tbox, "pages": wrong}, "approved-model")).status_code, 400)
+            outbound.assert_not_called()
+            reply = self.client.post("/v1/chat/completions", json=chat(
+                EXTRACT_PROMPT, {"tbox": tbox, "pages": stamped}, "approved-model"))
+            self.assertEqual(reply.status_code, 200, reply.text)
+            outgoing = outbound.call_args.kwargs["json"]["messages"][0]["content"]
+            self.assertIn(generated, outgoing)
+            self.assertNotIn("PO-9126", outgoing)
+
+    def test_egress_unknown_question_is_rejected_and_citations_are_rebound(self):
+        ids = [str(uuid5(NAMESPACE_URL, value)) for value in ("first", "second")]
+        facts = [
+            {"id": ids[0], "subject": "SUP-NORTH", "predicate": "hidden label", "object": "CAT-DESK",
+             "excerpt": "Supplier SUP-NORTH supplies category CAT-DESK."},
+            {"id": ids[1], "subject": "CAT-DESK", "predicate": "hidden label", "object": "PO-9126",
+             "excerpt": "Category CAT-DESK is ordered under contract PO-9126."},
+        ]
+        question = "供应商 SUP-NORTH 通过哪个品类关联到合同 PO-9126？"
+        with patch("live_model.httpx.post") as outbound:
+            reply = self.client.post("/v1/chat/completions", json=chat(
+                ANSWER, {"question": question + " Secret text", "facts": facts}, "approved-model"))
+            self.assertEqual(reply.status_code, 400)
+            outbound.assert_not_called()
+            upstream_reply = {"answer": "CAT-DESK", "citations": ["fixture-2", "fixture-1"]}
+            outbound.return_value = httpx.Response(200, request=httpx.Request("POST", "https://unit.test"),
+                json={"choices": [{"message": {"content": json.dumps(upstream_reply)}}]})
+            reply = self.client.post("/v1/chat/completions", json=chat(
+                ANSWER, {"question": question, "facts": facts}, "approved-model"))
+            self.assertEqual(reply.status_code, 200, reply.text)
+            message = reply.json()["choices"][0]["message"]["content"]
+            self.assertEqual(json.loads(message)["citations"], ids[::-1])
+            outgoing = outbound.call_args.kwargs["json"]["messages"][0]["content"]
+            for text in (*ids, "hidden label"):
+                self.assertNotIn(text, outgoing)
+
+    def test_registered_generated_formal_question_requires_matching_synthetic_evidence(self):
+        from main import ANSWER_PROMPT
+
+        identifier = "DN-AUTO-AABBCCDDEEFF"
+        question = f"订单 {identifier} 的发货数量是多少？"
+        fact = {"id": str(uuid5(NAMESPACE_URL, "supplier-fixture")), "subject": identifier,
+                "object": "18 units", "excerpt": f"Order {identifier} ships 18 units."}
+        with patch("live_model.httpx.post") as outbound:
+            bad = {**fact, "excerpt": fact["excerpt"] + " private appendix"}
+            reply = self.client.post("/v1/chat/completions", json=chat(
+                ANSWER_PROMPT, {"question": question, "facts": [bad]}, "approved-model"))
+            self.assertEqual(reply.status_code, 400)
+            outbound.assert_not_called()
+            answer = json.dumps({"answer": "18 units", "citations": ["fixture-1"]})
+            outbound.return_value = httpx.Response(200, request=httpx.Request("POST", "https://unit.test"),
+                                                  json={"choices": [{"message": {"content": answer}}]})
+            reply = self.client.post("/v1/chat/completions", json=chat(
+                ANSWER_PROMPT, {"question": question, "facts": [fact]}, "approved-model"))
+            self.assertEqual(reply.status_code, 200, reply.text)
+            outgoing = outbound.call_args.kwargs["json"]["messages"][0]["content"]
+            self.assertIn(identifier, outgoing)
+            self.assertNotIn(fact["id"], outgoing)
