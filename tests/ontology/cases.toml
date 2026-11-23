@@ -133,3 +133,99 @@ requires = []
 maintenance = ["database","graph"]
 entry = "tests.ontology.test_templates_tbox:tbox_revision"
 success = "修订冲突、逆向差异和在途快照实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "document.upload"
+title = "异步 PDF 上传、解析页表、原件一致性与去重"
+tags = ["document","upload"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_documents_search:document_upload"
+success = "异步 PDF 上传、解析页表、原件一致性与去重实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "document.preview_retry"
+title = "失败预览、同任务重试与恢复"
+tags = ["document","retry"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_documents_search:document_preview_retry"
+success = "失败预览、同任务重试与恢复实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "document.sync_compat"
+title = "同步上传和历史原文引用兼容"
+tags = ["document","citation"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_documents_search:document_sync_compat"
+success = "同步上传和历史原文引用兼容实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "abox.scoped_review"
+title = "按文档审核与待审事实隔离"
+tags = ["document","abox"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_documents_search:abox_scoped_review"
+success = "按文档审核与待审事实隔离实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "search.formal"
+title = "正式检索、旧编号、分页和证据"
+tags = ["search","citation"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_documents_search:search_formal"
+success = "正式检索、旧编号、分页和证据实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "search.original"
+title = "原文独立索引、撤回与隔离"
+tags = ["search","original"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_documents_search:search_original"
+success = "原文独立索引、撤回与隔离实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "live.extraction"
+title = "真实模型提取合成文档 ABox"
+tags = ["extraction","live"]
+roles = ["buyer","supplier"]
+mode = "live"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_documents_search:live_extraction"
+success = "真实模型提取合成文档 ABox实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "live.formal_citation"
+title = "真实模型正式问答和合成原文引用"
+tags = ["citation","live"]
+roles = ["buyer","supplier"]
+mode = "live"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_documents_search:live_formal_citation"
+success = "真实模型正式问答和合成原文引用实际断言通过，恢复检查完成。"

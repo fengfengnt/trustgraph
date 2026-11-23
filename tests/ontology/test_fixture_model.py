@@ -18,7 +18,7 @@ ONTOLOGY = Path(__file__).resolve().parent
 sys.path[:0] = [str(ONTOLOGY), str(ONTOLOGY.parents[1] / "backend")]
 
 from graph_queries import ANSWER
-from main import EXTRACT_PROMPT
+from main import ANSWER_PROMPT, EXTRACT_PROMPT
 
 
 def chat(system, prompt, model="ontology-fixed"):
@@ -87,6 +87,58 @@ class TestFixedProvider(unittest.TestCase):
                         "tbox": tbox + [{**term, "definition": definition}], "pages": pages,
                     }))
                     self.assertEqual(response.status_code, expected, response.text)
+
+    def test_document_retry_fixture_fails_once_per_valid_nonce(self):
+        from io import BytesIO
+        from uuid import uuid4
+        from fixtures import MANIFEST
+        from tests.ontology.test_documents_search import _pdf
+
+        for role in ("buyer", "supplier"):
+            with self.subTest(role=role):
+                scenario = MANIFEST["roles"][role]
+                pdf = PdfReader(BytesIO(_pdf(role, uuid4().hex, marker="retry")))
+                pages = [{"page": i, "text": page.extract_text()} for i, page in enumerate(pdf.pages, 1)]
+                tbox = [{"kind": term["kind"], "iri": scenario["namespace"] + name}
+                        for name, term in scenario["terms"].items()]
+                incomplete = chat(EXTRACT_PROMPT, {"tbox": [], "pages": pages})
+                self.assertEqual(self.client.post("/v1/chat/completions", json=incomplete).status_code, 400)
+                extract = chat(EXTRACT_PROMPT, {"tbox": tbox, "pages": pages})
+                first = self.client.post("/v1/chat/completions", json=extract)
+                self.assertEqual(first.status_code, 400)
+                self.assertIn("Task 7", first.json()["error"]["message"])
+                for _ in range(2):
+                    success = self.client.post("/v1/chat/completions", json=extract)
+                    self.assertEqual(success.status_code, 200)
+                    payload = json.loads(success.json()["choices"][0]["message"]["content"])
+                    self.assertEqual([fact["excerpt"] for fact in payload["facts"]],
+                                     [fact["excerpt"] for fact in scenario["facts"]])
+
+    def test_invalid_citation_fixture_requires_exact_formal_question_and_evidence(self):
+        from fixtures import MANIFEST
+
+        role = MANIFEST["roles"]["buyer"]
+        base = role["formal_question"]
+        marker = "Ontology task7 auto invalid citation " + "1" * 32
+        fact = {key: role["facts"][0][key] for key in ("subject", "object", "excerpt")}
+        facts = [{**fact, "id": "real-one"}, {**fact, "id": "real-two"}]
+        response = self.client.post("/v1/chat/completions", json=chat(ANSWER_PROMPT, {
+            "question": base + "\n" + marker, "facts": facts,
+        }))
+        self.assertEqual(response.status_code, 200)
+        reply = json.loads(response.json()["choices"][0]["message"]["content"])
+        self.assertEqual(reply["citations"], ["00000000-0000-0000-0000-000000000000"])
+        for system, question, supplied in (
+            (ANSWER_PROMPT, base + "\n" + marker, []),
+            (ANSWER_PROMPT, "Unknown question\n" + marker, facts),
+            (ANSWER_PROMPT, base + " " + marker, facts),
+            (ANSWER, role["graph_question"] + "\n" + marker, facts),
+        ):
+            with self.subTest(system=system, question=question, supplied=supplied):
+                rejected = self.client.post("/v1/chat/completions", json=chat(system, {
+                    "question": question, "facts": supplied,
+                }))
+                self.assertEqual(rejected.status_code, 400)
 
     def test_two_hop_answer_cites_only_matching_request_facts(self):
         facts = [

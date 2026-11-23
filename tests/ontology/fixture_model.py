@@ -1,9 +1,11 @@
 """Local-only OpenAI and Ollama adapters for the versioned ontology test data."""
 
+from collections import deque
 from hashlib import sha256
 import json
 from math import sqrt
 import re
+from threading import Lock
 from unicodedata import normalize
 
 from fastapi import FastAPI
@@ -17,6 +19,8 @@ from main import ANSWER_PROMPT, EXTRACT_PROMPT
 MODEL = "ontology-fixed"
 DIMENSION = 384
 app = FastAPI()
+_retry_nonces = deque(maxlen=128)
+_retry_lock = Lock()
 
 
 class UnmatchedRequest(ValueError):
@@ -73,13 +77,28 @@ def extract(payload):
         if [term for term in payload["tbox"] if term["iri"] == iri] != [original]:
             raise UnmatchedRequest("TBox revision fixture requires the queued definition")
     terms = {(term["kind"], term["iri"]) for term in payload["tbox"]}
-    return {"facts": [fact for fact in expected
-                      if ("class", fact["subject_type"]) in terms and ("attribute", fact["predicate_iri"]) in terms]}
+    facts = [fact for fact in expected
+             if ("class", fact["subject_type"]) in terms and ("attribute", fact["predicate_iri"]) in terms]
+    retry = re.findall(r"(?<!\S)Ontology task7 auto retry ([a-f0-9]{32})(?!\S)", pages[1])
+    if retry:
+        if len(retry) != 1 or facts != expected:
+            raise UnmatchedRequest("Task 7 retry fixture requires one nonce and all synthetic facts")
+        nonce = retry[0]
+        with _retry_lock:
+            if nonce not in _retry_nonces:
+                _retry_nonces.append(nonce)
+                raise UnmatchedRequest("Task 7 injected a single extraction failure")
+    return {"facts": facts}
 
 
 def answer(system, payload):
     mode = "graph" if system == GRAPH_ANSWER else "formal"
     question = payload["question"]
+    invalid_citation = mode == "formal" and re.fullmatch(
+        r"([^\n]+)\nOntology task7 auto invalid citation [a-f0-9]{32}", question
+    )
+    if invalid_citation:
+        question = invalid_citation[1]
     role = next((data for data in MANIFEST["roles"].values() if question == data[f"{mode}_question"]), None)
     if role is None:
         raise UnmatchedRequest("Question is not registered for this fixed prompt")
@@ -91,9 +110,15 @@ def answer(system, payload):
     for subject, value, excerpt in required:
         matches = {fact["id"] for fact in payload["facts"] if (fact["subject"], fact["object"], fact["excerpt"]) ==
                    (subject, value, excerpt) and isinstance(fact["id"], str) and fact["id"]}
+        if invalid_citation:
+            if not matches:
+                raise UnmatchedRequest("Task 7 invalid citation fixture requires real synthetic evidence")
+            continue
         if len(matches) != 1:
             return {"answer": "当前已发布证据不足以回答这个问题。", "citations": []}
         citations.append(matches.pop())
+    if invalid_citation:
+        return {"answer": "无效引用测试", "citations": ["00000000-0000-0000-0000-000000000000"]}
     return {"answer": role[f"{mode}_answer"], "citations": citations}
 
 
