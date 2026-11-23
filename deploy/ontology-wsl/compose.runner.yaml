@@ -1,19 +1,22 @@
 services:
   test-runner:
-    image: "yunhezhiyuan-ontology-test-runner:${ONTOLOGY_VERSION:-wsl-test-rc}"
+    image: "yunhezhiyuan-ontology-test-runner:${ONTOLOGY_VERSION:-wsl-test-rc}${ONTOLOGY_RUNNER_IMAGE_SUFFIX:-}"
     profiles: [runner]
     build:
       context: "${ONTOLOGY_RUNNER_BUILD_DIR:?}"
       dockerfile: test-runner.Dockerfile
+      target: "${ONTOLOGY_RUNNER_BUILD_TARGET:-api}"
       args:
         ONTOLOGY_VERSION: "${ONTOLOGY_VERSION:-wsl-test-rc}"
     user: "${ONTOLOGY_RUNNER_USER:?}"
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:mode=1777"]
+    shm_size: 256m
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     networks: [ontology-proxy, ontology-test]
     extra_hosts:
+      ontology.lvh.me: "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"
       ontology-auto.lvh.me: "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"
       ontology-empty.lvh.me: "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"
       trustgraph.lvh.me: "${ONTOLOGY_TEST_PROXY_IP:-10.250.248.2}"

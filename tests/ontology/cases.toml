@@ -229,3 +229,83 @@ requires = []
 maintenance = ["database","graph"]
 entry = "tests.ontology.test_documents_search:live_formal_citation"
 success = "真实模型正式问答和合成原文引用实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "graph.two_hop"
+title = "图谱两跳查询和逐边原文"
+tags = ["graph","citation"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+entry = "tests.ontology.test_graph_agent:graph_two_hop"
+success = "图谱两跳查询和逐边原文实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "graph.rollback"
+title = "激活旧索引并恢复活动版本"
+tags = ["graph","rollback"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+entry = "tests.ontology.test_graph_agent:graph_rollback"
+success = "激活旧索引并恢复活动版本实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "agent.read_only"
+title = "只读查询、拒绝写入和审计"
+tags = ["agent","graph"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database","graph"]
+entry = "tests.ontology.test_graph_agent:agent_read_only"
+success = "只读查询、拒绝写入和审计实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "https.routing"
+title = "候选 HTTPS 域名、会话和入口隔离"
+tags = ["https","routing"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+entry = "tests.ontology.test_routing:https_routing"
+success = "候选证书、域名和自动化会话通过校验，其他入口的匿名访问与隔离状态符合预期。"
+
+[[case]]
+id = "browser.buyer"
+title = "采购商 Chrome 上传审核与原文"
+tags = ["browser"]
+roles = ["buyer"]
+mode = "fixed"
+scope = "fixed"
+requires = ["https.routing","graph.two_hop","agent.read_only"]
+maintenance = ["database"]
+entry = "tests.ontology.test_browser:browser_flow"
+success = "采购商 Chrome 上传审核与原文实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "browser.supplier"
+title = "供应商 Chrome 上传审核与原文"
+tags = ["browser"]
+roles = ["supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = ["https.routing","graph.two_hop","agent.read_only"]
+maintenance = ["database"]
+entry = "tests.ontology.test_browser:browser_flow"
+success = "供应商 Chrome 上传审核与原文实际断言通过，恢复检查完成。"
+
+[[case]]
+id = "live.graph_citation"
+title = "真实模型两跳问答和原文证据"
+tags = ["live","graph","citation"]
+roles = ["buyer","supplier"]
+mode = "live"
+scope = "fixed"
+requires = []
+entry = "tests.ontology.test_graph_agent:live_graph_citation"
+success = "真实模型两跳问答和原文证据实际断言通过，恢复检查完成。"

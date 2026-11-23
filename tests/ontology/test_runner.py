@@ -1,5 +1,6 @@
 import json
 from contextlib import redirect_stdout
+from dataclasses import replace
 from hashlib import sha256
 from importlib import import_module
 from io import StringIO
@@ -275,6 +276,32 @@ class LifecycleTests(unittest.TestCase):
 
 
 class HostRunnerTests(unittest.TestCase):
+    def test_deployed_version_is_the_default_until_explicitly_overridden(self):
+        host = import_module("deploy.ontology-wsl.ontology_tests_host")
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(host.application_version(state), "wsl-test-rc")
+            env = state / "compose.env"
+            env.touch(mode=0o600)
+            env.write_text("ONTOLOGY_VERSION=0.1.3\n", encoding="utf-8")
+            self.assertEqual(host.application_version(state), "0.1.3")
+            with patch.dict("os.environ", ONTOLOGY_VERSION="wsl-test-rc"):
+                self.assertEqual(host.application_version(state), "wsl-test-rc")
+
+    def test_chrome_archive_stages_only_a_regular_file(self):
+        host = import_module("deploy.ontology-wsl.ontology_tests_host")
+        location = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        source = location / "cache" / "chrome.zip"
+        build = location / "build"
+        build.mkdir()
+        self.assertFalse(host.stage_chrome_archive(build, source))
+        source.mkdir(parents=True)
+        self.assertFalse(host.stage_chrome_archive(build, source))
+        source.rmdir()
+        source.write_bytes(b"archive fixture")
+        self.assertTrue(host.stage_chrome_archive(build, source))
+        self.assertEqual((build / "chrome-linux64.zip").read_bytes(), b"archive fixture")
+
     def test_only_one_existing_exited_service_is_eligible_to_start(self):
         host = import_module("deploy.ontology-wsl.ontology_tests_host")
         for code, output, expected in [(0, "48a714a2abef\n", True), (0, "", False),
@@ -431,12 +458,17 @@ class HostRunnerTests(unittest.TestCase):
                 })
             return 0
 
-        selected = select_cases([case("first", scope="empty"), case("second", scope="empty", requires=("first",))])
+        selected = select_cases([case("first", scope="empty"),
+                                 replace(case("second", scope="empty", requires=("first",)), tags=("browser",))])
+        image_builds = []
 
         def docker(*arguments, env):
+            image = env.get("ONTOLOGY_RUNNER_BUILD_TARGET"), env.get("ONTOLOGY_RUNNER_IMAGE_SUFFIX")
             if "build" in arguments:
+                image_builds.append(image)
                 return 0
             item = next(item for item in selected if item.case.id == arguments[arguments.index("--segment") + 1])
+            self.assertEqual(image, ("browser", "-browser") if item.case.id == "second" else ("api", ""))
             path = Path(env["ONTOLOGY_RUNNER_REPORT_DIR"]) / "outer"
             path.mkdir()
             allocation = allocations[-1]
@@ -450,10 +482,13 @@ class HostRunnerTests(unittest.TestCase):
         with (patch.dict("os.environ", ONTOLOGY_TEST_CA_FILE=str(ca)),
               patch("os.getuid", return_value=1000, create=True), patch("os.getgid", return_value=1000, create=True),
               patch.object(host, "bootstrap", side_effect=bootstrap), patch.object(host, "operation", side_effect=docker),
-              patch.object(host, "project_scope"), patch.object(host, "stage_image")):
+              patch.object(host, "project_scope"), patch.object(host, "stage_image"),
+              patch.object(host, "stage_chrome_archive", return_value=True) as stage_chrome):
             host.execute(selected, host.parse_args(["run"]), [], state, reports, report)
 
         self.assertEqual(report.exit_code, 0)
+        self.assertEqual(image_builds, [("api", ""), ("browser", "-browser")])
+        stage_chrome.assert_called_once()
         self.assertEqual(len(set(allocations)), 2)
         self.assertEqual([result.allocation_id for result in report.cases], allocations)
         self.assertEqual([result.temporary_cleanup["database_dropped"] for result in report.cases], [True, True])

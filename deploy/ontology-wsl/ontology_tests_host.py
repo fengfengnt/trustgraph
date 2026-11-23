@@ -5,7 +5,8 @@ import json
 import os
 from pathlib import Path
 import re
-from shutil import copyfile
+from shutil import copyfile, copyfileobj
+from stat import S_ISREG
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -15,6 +16,7 @@ from uuid import uuid4
 
 DEPLOY = Path(__file__).resolve().parent
 ROOT = DEPLOY.parent.parent
+CHROME_ARCHIVE = Path("/mnt/d/Code/deploy/local-deploy/.build/ontology-browser-cache/chrome-158.0.8127.36-linux64.zip")
 sys.path.insert(0, str(ROOT))
 
 from backend.test_env_config import _private_text, load_config
@@ -29,6 +31,20 @@ def write_json(path, value):
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def application_version(state):
+    if version := os.getenv("ONTOLOGY_VERSION"):
+        return version
+    compose_env = state / "compose.env"
+    if compose_env.exists():
+        for line in reversed(_private_text(compose_env, "Compose 运行配置", {0o600}).splitlines()):
+            if line.startswith("ONTOLOGY_VERSION="):
+                version = line.removeprefix("ONTOLOGY_VERSION=")
+                if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", version):
+                    raise ValueError("Compose 运行配置中的镜像版本无效")
+                return version
+    return "wsl-test-rc"
 
 
 def owned_target(state, config, lane, mode, allocation=None):
@@ -141,6 +157,22 @@ def stage_image(build):
         copyfile(ROOT / "backend" / name, backend / name)
 
 
+def stage_chrome_archive(build, source):
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(source, flags)
+    except OSError:
+        return False
+    try:
+        if not S_ISREG(os.fstat(fd).st_mode):
+            return False
+        with os.fdopen(fd, "rb", closefd=False) as archive, (build / "chrome-linux64.zip").open("wb") as output:
+            copyfileobj(archive, output)
+    finally:
+        os.close(fd)
+    return True
+
+
 def compose_command(state):
     files = ["compose.yaml", "trustgraph.compose.yaml", "compose.lanes.yaml", "compose.models.yaml", "compose.runner.yaml"]
     return ["docker", "compose", "--env-file", str(state / "compose.env"), "-p", "yunhezhiyuan-ontology",
@@ -211,7 +243,7 @@ def restore(result, resource, success, *, status="restored"):
             result.status = "blocked"
 
 
-def execute(selected, args, filters, state, directory, report):
+def execute(selected, args, filters, state, directory, report, *, version=None):
     recovery = state / "runner-recovery"
     recovery.mkdir(mode=0o700, exist_ok=True)
     case_recovery = recovery / "cases"
@@ -232,12 +264,13 @@ def execute(selected, args, filters, state, directory, report):
 
     env = {**os.environ, "ONTOLOGY_RUNNER_USER": f"{os.getuid()}:{os.getgid()}",
            "ONTOLOGY_RUNNER_CA": str(ca), "ONTOLOGY_RUNNER_RECOVERY_DIR": str(case_recovery),
-           "ONTOLOGY_VERSION": os.getenv("ONTOLOGY_VERSION", "wsl-test-rc")}
+           "ONTOLOGY_RUNNER_BUILD_TARGET": "api", "ONTOLOGY_RUNNER_IMAGE_SUFFIX": "",
+           "ONTOLOGY_VERSION": version or application_version(state)}
     command = compose_command(state)
     runner = [*command, "run", "--rm", "--no-deps", "--pull", "never", "-T", "test-runner"]
     live = args.mode == "live"
     auto_problem = None
-    built = False
+    built = set()
     passed = set()
 
     with TemporaryDirectory(prefix=".runner-", dir=state) as pending:
@@ -248,12 +281,22 @@ def execute(selected, args, filters, state, directory, report):
         stage_image(build)
         env.update(ONTOLOGY_RUNNER_BUILD_DIR=str(build), ONTOLOGY_RUNNER_INPUT_DIR=str(private),
                    ONTOLOGY_RUNNER_REPORT_DIR=str(directory))
+        chrome_staged = False
 
-        def ensure_image():
-            nonlocal built
-            if not built:
-                built = operation(*command, "build", "test-runner", env=env) == 0
-            return built
+        def ensure_image(run_env):
+            nonlocal chrome_staged
+            target = run_env["ONTOLOGY_RUNNER_BUILD_TARGET"]
+            if target in built:
+                return None
+            if target == "browser" and not chrome_staged:
+                archive = Path(os.getenv("ONTOLOGY_TEST_CHROME_ARCHIVE") or CHROME_ARCHIVE).expanduser()
+                chrome_staged = stage_chrome_archive(build, archive)
+                if not chrome_staged:
+                    return "ChromeArchiveUnavailable"
+            if operation(*command, "build", "test-runner", env=run_env):
+                return "RunnerImageBuildFailed"
+            built.add(target)
+            return None
 
         def verify_auto(mode, *, restart_stopped=False):
             config = load_config(state / "test-config.toml").auto
@@ -265,8 +308,8 @@ def execute(selected, args, filters, state, directory, report):
                     or runtime.get("ONTOLOGY_TEST_DB_USER") != target["database_id"]):
                 raise EnvironmentBlocked("existing app runtime is outside the verified database scope")
             write_json(private / "target.json", {"mode": mode, "auto": target})
-            if not ensure_image():
-                return "RunnerImageBuildFailed"
+            if image_problem := ensure_image(env):
+                return image_problem
             probe = [*runner, "verify", "--mode", mode, "--target-file", "/run/ontology-test-input/target.json",
                      "--ca-file", "/run/ontology-test-ca.pem"]
             status = operation(*probe, env=env)
@@ -333,9 +376,11 @@ def execute(selected, args, filters, state, directory, report):
                     project_scope(state, item, args.mode, allocation, private)
                     segment = directory / "cases" / case.id
                     segment.mkdir(parents=True)
-                    env["ONTOLOGY_RUNNER_REPORT_DIR"] = str(segment)
-                    if not ensure_image():
-                        result.error_type = "RunnerImageBuildFailed"
+                    run_env = {**env, "ONTOLOGY_RUNNER_REPORT_DIR": str(segment)}
+                    if "browser" in case.tags:
+                        run_env.update(ONTOLOGY_RUNNER_BUILD_TARGET="browser", ONTOLOGY_RUNNER_IMAGE_SUFFIX="-browser")
+                    if image_problem := ensure_image(run_env):
+                        result.error_type = image_problem
                         continue
                     dependencies = [value for key in case.requires for value in ("--completed-case", key)]
                     code = operation(*runner, "run", *filters, "--segment", case.id, *dependencies, "--run-id", report.run_id,
@@ -343,7 +388,7 @@ def execute(selected, args, filters, state, directory, report):
                                      "--target-file", "/run/ontology-test-input/target.json",
                                      "--credentials-file", "/run/ontology-test-input/credentials.json",
                                      "--maintenance-file", "/run/ontology-test-input/maintenance.json",
-                                     "--recovery-file", "/run/ontology-test-recovery/blocked.json", env=env)
+                                     "--recovery-file", "/run/ontology-test-recovery/blocked.json", env=run_env)
                     if (segment / report.run_id / "result.json").is_file():
                         result = result_from_segment(segment, item, report.run_id, args.mode)
                         result.allocation_id = allocation
@@ -397,6 +442,7 @@ def main(argv):
         if not ID.fullmatch(run_id):
             raise ValueError("无效运行 ID")
         state = Path(os.environ["ONTOLOGY_TEST_STATE_DIR"])
+        version = application_version(state)
         reports = args.reports.resolve()
         if state == reports or state in reports.parents or reports in state.parents:
             raise ValueError("报告目录必须与本地私有状态隔离")
@@ -405,10 +451,10 @@ def main(argv):
     except (ValueError, OSError, KeyError, TypeError) as exc:
         print(f"环境阻塞：{str(exc) if isinstance(exc, ValueError) else type(exc).__name__}", file=sys.stderr)
         return 2
-    image = f"yunhezhiyuan-ontology-backend:{os.getenv('ONTOLOGY_VERSION', 'wsl-test-rc')}"
+    image = f"yunhezhiyuan-ontology-backend:{version}"
     report = RunReport(run_id, args.mode, [], application_image=image)
     try:
-        execute(selected, args, argv, state, directory, report)
+        execute(selected, args, argv, state, directory, report, version=version)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         finished = {result.id for result in report.cases}
         report.cases.extend(blocked(item, type(exc).__name__) for item in selected if item.case.id not in finished)
