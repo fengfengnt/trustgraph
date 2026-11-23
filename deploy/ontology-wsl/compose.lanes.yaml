@@ -96,3 +96,4 @@ networks:
     ipam:
       config:
         - subnet: "${ONTOLOGY_TEST_PROXY_SUBNET:-10.250.248.0/28}"
+          ip_range: "${ONTOLOGY_TEST_PROXY_DYNAMIC_RANGE:-10.250.248.8/29}"
