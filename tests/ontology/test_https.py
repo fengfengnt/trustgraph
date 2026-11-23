@@ -28,6 +28,7 @@ class TestLaneReadiness(unittest.TestCase):
         self.db.execute.side_effect = self.query
         self.owner = {"lane": "manual", "origin": ORIGINS["manual"]}
         self.database_id = self.database_user = "ontology_manual"
+        self.bindings = [{"company_id": "buyer", "workspace": "manual-buyer"}]
         env = patch.dict(os.environ, {
             "ONTOLOGY_TEST_LANE": "manual",
             "ONTOLOGY_TEST_DATABASE": "ontology_manual",
@@ -55,7 +56,7 @@ class TestLaneReadiness(unittest.TestCase):
         elif "test_env_identity_lane" in sql:
             result.fetchone.return_value = self.owner
         elif "test_env_company_identity" in sql:
-            result.fetchall.return_value = [{"company_id": "buyer", "workspace": "manual-buyer"}]
+            result.fetchall.return_value = self.bindings
         return result
 
     def test_bootstrapped_lane_requires_matching_sample_marker(self):
@@ -71,6 +72,13 @@ class TestLaneReadiness(unittest.TestCase):
             self.assertEqual(ready.headers["cache-control"], "no-store")
             self.database_user = "postgres"
             self.assertEqual(client.get("/api/test-ready").status_code, 503)
+
+    def test_missing_company_bindings_never_serve_the_lane(self):
+        self.bindings.clear()
+        self.marker.write_text(json.dumps({**self.target, "workspace_ids": []}), encoding="utf-8")
+        with TestClient(self.main.app, base_url=ORIGINS["manual"]) as client:
+            self.assertEqual(client.get("/api/test-ready").status_code, 503)
+            self.assertEqual(client.get("/api/session").status_code, 503)
 
     def test_wrong_database_or_runtime_workspace_never_serves_the_lane(self):
         self.marker.write_text(json.dumps(self.target), encoding="utf-8")
@@ -113,6 +121,7 @@ class TestLiveHttps(unittest.TestCase):
                 self.assertEqual(self.client.get(ORIGINS[lane]).status_code, 503)
                 self.assertEqual(self.client.get(f"{ORIGINS[lane]}/api/test-ready").status_code, 503)
                 self.assertEqual(self.client.get(f"{ORIGINS[lane]}/api/session").status_code, 503)
+                self.assertEqual(self.client.post(f"{ORIGINS[lane]}/api/login", json={}).status_code, 503)
 
     def test_unknown_host_is_rejected(self):
         self.assertEqual(self.client.get(ORIGINS["manual"], headers={"Host": "unknown.lvh.me"}).status_code, 421)
