@@ -200,6 +200,9 @@ class LifecycleTests(unittest.TestCase):
         report = self.execute([case("dependent", requires=("fixture",)), case("fixture")], "failed", entry)
         self.assertEqual(report.exit_code, 1)
         self.assertEqual([item.status for item in report.cases], ["failed", "blocked"])
+        self.assertRegex(report.cases[0].error_location, r"^test_runner\.py:[0-9]+$")
+        detail = (self.reports / "failed" / "result.json").read_text(encoding="utf-8")
+        self.assertNotIn("fixture mismatch", detail)
 
     def test_wrong_company_role_blocks_before_business_write(self):
         self.login_company_kind = "采购商"

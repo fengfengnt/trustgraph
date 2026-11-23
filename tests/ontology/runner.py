@@ -12,6 +12,7 @@ import stat
 import sys
 from time import monotonic
 import tomllib
+from traceback import walk_tb
 from uuid import uuid4
 
 from .runtime import CaseContext, Credential, EnvironmentBlocked, Target, TargetRuntime, TargetUnavailable
@@ -140,6 +141,7 @@ class CaseResult:
     phase: str = "prepare"
     duration_seconds: float = 0
     error_type: str | None = None
+    error_location: str | None = None
     target: Target | None = None
     allocated: bool = False
     recovery_required: bool = False
@@ -173,7 +175,8 @@ class RunReport:
         for case in self.cases:
             lines.append(f"- `{case.id}` · {case.status} · {case.phase} · {case.duration_seconds:.2f}s · {case.success}")
             if case.error_type:
-                lines.append(f"  - 故障 `{case.error_type}`")
+                location = f" · `{case.error_location}`" if case.error_location else ""
+                lines.append(f"  - 故障 `{case.error_type}`{location}")
             if case.target:
                 workspaces = ", ".join(case.target.workspace_ids)
                 lines.append(f"  - 目标 `{case.target.lane}` · `{case.target.database_id}` · {workspaces}")
@@ -263,6 +266,10 @@ def _execute(item, result, mode, runtime, run_id, directory, resolve_entry):
         if result.phase == "execute" and not isinstance(exc, (EnvironmentBlocked, RequestError)):
             result.status = "failed"
         result.error_type = type(exc).__name__
+        for frame, line in walk_tb(exc.__traceback__):
+            source = Path(frame.f_code.co_filename)
+            if source.parent == CATALOG.parent:
+                result.error_location = f"{source.name}:{line}"
     finally:
         if result.allocated and not result.recovery_required and runtime.release is not None:
             try:

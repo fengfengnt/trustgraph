@@ -211,8 +211,10 @@ def auth_rotate(ctx: CaseContext) -> None:
     ctx.target.validate("fixed")
     fixture = ctx.credentials(identity="rotation")
     default = ctx.credentials()
-    if (fixture.username != "auto-buyer-rotation" or fixture.username == default.username
-            or fixture.company_id != default.company_id):
+    peer = ctx.credentials(identity="peer")
+    if (fixture.username != "auto-buyer-rotation" or fixture.username in {default.username, peer.username}
+            or not fixture.company_id or fixture.company_id != peer.company_id
+            or fixture.company_id == default.company_id):
         raise EnvironmentBlocked("dedicated rotation fixture is required")
     first = ctx.session(identity="rotation")
     second = ctx.session(identity="rotation")

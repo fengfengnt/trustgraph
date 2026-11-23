@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 from pypdf import PdfWriter
-from pypdf.generic import DecodedStreamObject, NameObject
+from pypdf.generic import DecodedStreamObject
 
 from tests.ontology.fixtures import MANIFEST, ROOT, extraction_fact, wait_for
 from tests.ontology.runtime import COMPANY_ROLES, CaseContext, EnvironmentBlocked
@@ -447,11 +447,12 @@ def _revision_pdf(role, marker):
     writer = PdfWriter(clone_from=ROOT / MANIFEST["cases"][f"{role}-primary"]["pdf"])
     page = writer.pages[0]
     content = page.get_contents().get_data()
-    footer = b"Synthetic ontology acceptance data"
+    footer = b"BT /F1 10 Tf 56 55 Td (Synthetic ontology acceptance data) Tj ET"
     assert content.count(footer) == 1
     stream = DecodedStreamObject()
-    stream.set_data(content.replace(footer, f"Ontology revision input {marker}".encode("ascii")))
-    page[NameObject("/Contents")] = stream
+    line = f"BT /F1 12 Tf 56 680 Td (Ontology revision input {marker}) Tj ET"
+    stream.set_data(content.replace(footer, line.encode("ascii")))
+    page.replace_contents(stream)
     pdf = BytesIO()
     writer.write(pdf)
     return pdf.getvalue()
