@@ -12,7 +12,7 @@ import httpx
 from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
-from test_env_config import CompanyConfig, ConfigError, LaneConfig, _private_text
+from test_env_config import CompanyConfig, ConfigError, LaneConfig, WORKSPACE_ID_PATTERN, _private_text
 
 
 PILOT_FLOW = "pilot"
@@ -141,6 +141,28 @@ def _blueprints():
         raise WorkspaceError("无法读取本地 TrustGraph Flow 蓝图") from None
 
 
+def _fixed_parameters(blueprint):
+    return {name: "ontology-fixed" for name in ("llm-model", "embeddings-model")
+            if name in blueprint["parameters"]}
+
+
+def _check_flow(client, name, blueprint):
+    response = client.post("flow", "get-flow", **{"flow-id": name})
+    flow = json.loads(response["flow"])
+    expected = {
+        interface: {direction: topic.format(workspace=client.workspace, id=name)
+                    for direction, topic in endpoints.items()}
+        for interface, endpoints in blueprint["interfaces"].items()
+    }
+    interfaces = flow.get("interfaces") or {}
+    if flow.get("blueprint-name") != name or any(interfaces.get(key) != value for key, value in expected.items()):
+        raise WorkspaceError(f"TrustGraph Flow {name} 接口或队列归属不匹配")
+    parameters = flow.get("parameters") or {}
+    for parameter, value in _fixed_parameters(blueprint).items():
+        if parameters.get(parameter) != value:
+            raise WorkspaceError(f"TrustGraph Flow {name} 的模型参数 {parameter} 不符合固定模式")
+
+
 def _provision_flows(admin):
     known_blueprints = set(admin.post("flow", "list-blueprints").get("blueprint-names") or ())
     known_flows = set(admin.post("flow", "list-flows").get("flow-ids") or ())
@@ -153,13 +175,10 @@ def _provision_flows(admin):
             existing = admin.post("flow", "get-blueprint", **{"blueprint-name": name})
             if json.loads(existing["blueprint-definition"]) != definition:
                 raise WorkspaceError(f"TrustGraph Flow 蓝图 {name} 与本地配置不一致")
-        if name not in known_flows:
-            parameters = {}
-            if "llm-model" in definition["parameters"]:
-                parameters["llm-model"] = "ontology-fixed"
-            if "embeddings-model" in definition["parameters"]:
-                parameters["embeddings-model"] = "ontology-fixed"
-            admin.post("flow", "start-flow", description=definition["description"], parameters=parameters, **{
+        if name in known_flows:
+            _check_flow(admin, name, definition)
+        else:
+            admin.post("flow", "start-flow", description=definition["description"], parameters=_fixed_parameters(definition), **{
                 "flow-id": name, "blueprint-name": name,
             })
 
@@ -188,9 +207,10 @@ def _provision_writer(admin, binding):
 
 def ensure_workspace(settings: LaneConfig, company: CompanyConfig) -> WorkspaceBinding:
     """Create local resources once and reject bindings owned by a different company."""
-    if (company not in settings.companies or not re.fullmatch(r"[a-z][a-z0-9-]{1,39}", company.id)
-            or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", company.workspace)):
+    if company not in settings.companies or not re.fullmatch(r"[a-z][a-z0-9-]{1,39}", company.id):
         raise WorkspaceError("TrustGraph Workspace 的企业归属无效")
+    if not re.fullmatch(WORKSPACE_ID_PATTERN, company.workspace):
+        raise WorkspaceError("TrustGraph Workspace 必须以小写字母开头，只能使用小写字母、数字和连字符，最多 48 个字符")
     state_path = os.environ.get("ONTOLOGY_TEST_STATE_DIR")
     if not state_path or not Path(state_path).is_dir():
         raise WorkspaceError("找不到 ONTOLOGY_TEST_STATE_DIR 本地私有运行目录")
@@ -226,16 +246,7 @@ def _probe_flows(client):
     for name, blueprint in _blueprints().items():
         if name not in active:
             raise WorkspaceError(f"缺少 TrustGraph Flow {name}")
-        response = client.post("flow", "get-flow", **{"flow-id": name})
-        flow = json.loads(response["flow"])
-        expected = {
-            interface: {direction: topic.format(workspace=client.workspace, id=name)
-                        for direction, topic in endpoints.items()}
-            for interface, endpoints in blueprint["interfaces"].items()
-        }
-        interfaces = flow.get("interfaces") or {}
-        if flow.get("blueprint-name") != name or any(interfaces.get(key) != value for key, value in expected.items()):
-            raise WorkspaceError(f"TrustGraph Flow {name} 接口或队列归属不匹配")
+        _check_flow(client, name, blueprint)
 
 
 def probe_workspace(binding: WorkspaceBinding) -> ProbeResult:

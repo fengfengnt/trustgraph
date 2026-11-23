@@ -11,6 +11,8 @@ ORIGINS = {
     "auto": "https://ontology-auto.lvh.me",
     "empty": "https://ontology-empty.lvh.me",
 }
+# Cassandra requires a short keyspace name. Excluding underscores also keeps the Qdrant workspace prefix unambiguous.
+WORKSPACE_ID_PATTERN = r"[a-z][a-z0-9-]{0,47}"
 
 
 class ConfigError(ValueError):
@@ -116,7 +118,7 @@ def _company(root, data, default_password):
     company_id = _text(data["id"], "公司 ID", r"[a-z][a-z0-9-]{1,39}")
     name = _text(data["name"], "公司名称").strip()
     kind = _text(data["kind"], "公司类型", r"buyer|supplier")
-    workspace = _text(data["workspace"], "Workspace", r"[a-z0-9][a-z0-9_-]{0,63}")
+    workspace = _text(data["workspace"], "Workspace", WORKSPACE_ID_PATTERN)
     if not isinstance(data["admins"], list) or not data["admins"]:
         raise ConfigError("每家公司必须配置至少一个管理员")
     admins = tuple(_admin(root, admin, default_password) for admin in data["admins"])

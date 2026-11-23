@@ -116,6 +116,15 @@ class IdentityInitTests(unittest.TestCase):
             with self.subTest(field=original), self.assertRaises(ValueError):
                 self.load(self.config.replace(original, replacement, 1))
 
+    def test_config_rejects_workspace_ids_that_cannot_map_to_storage(self):
+        original = 'workspace = "auto-buyer-ws"'
+        for workspace in ("auto_buyer_ws", "7-auto-buyer", "a" * 49):
+            with self.subTest(workspace=workspace), self.assertRaisesRegex(ValueError, "Workspace"):
+                self.load(self.config.replace(original, f'workspace = "{workspace}"'))
+        workspace = "a" * 48
+        config = self.load(self.config.replace(original, f'workspace = "{workspace}"'))
+        self.assertEqual(config.auto.companies[0].workspace, workspace)
+
     @unittest.skipIf(os.name == "nt", "POSIX file modes are checked on WSL and Linux")
     def test_config_rejects_shared_secret_and_config_file(self):
         from test_env_config import load_config

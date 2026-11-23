@@ -1,12 +1,52 @@
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
 import httpx
 
 from test_env_config import AdminConfig, CompanyConfig, LaneConfig
+
+
+class GatewayHealthTests(unittest.TestCase):
+    def test_compose_probe_accepts_only_post_with_iam_status(self):
+        compose = Path(__file__).resolve().parents[1] / "deploy/ontology-wsl/trustgraph.compose.yaml"
+        command = next(line for line in compose.read_text(encoding="utf-8").splitlines()
+                       if "/api/v1/auth/bootstrap-status" in line)
+        code = json.loads(command.split(", -c, ", 1)[1].removesuffix("]"))
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                if self.path != "/api/v1/auth/bootstrap-status" or self.headers.get_content_type() != "application/json":
+                    self.send_error(400)
+                    return
+                if self.rfile.read(int(self.headers["Content-Length"])) != b"{}":
+                    self.send_error(400)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(self.server.status_body)
+
+            def log_message(self, *_args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                code = code.replace("127.0.0.1:8088", f"127.0.0.1:{server.server_port}")
+                for body, healthy in ((b'{"bootstrap_available":false}', True), (b'{"proxy":"ok"}', False),
+                                      (b'{"error":"unavailable","bootstrap_available":false}', False)):
+                    with self.subTest(body=body):
+                        server.status_body = body
+                        result = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=8)
+                        self.assertEqual(result.returncode == 0, healthy, result.stderr.decode(errors="replace"))
+            finally:
+                server.shutdown()
 
 
 class TrustGraphWorkspaceTests(unittest.TestCase):
@@ -44,6 +84,38 @@ class TrustGraphWorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, "归属"):
             ensure_workspace(foreign_lane, foreign)
         self.assertEqual(self.server.created_keys, 1)
+
+    def test_ensure_rejects_unmappable_workspace_ids_before_writes(self):
+        from test_env_trustgraph import WorkspaceError, ensure_workspace
+
+        for workspace in ("company_workspace", "7-company", "a" * 49):
+            with self.subTest(workspace=workspace):
+                company = CompanyConfig("buyer-one", "Buyer", "buyer", workspace, ())
+                lane = LaneConfig(self.lane.lane, self.lane.origin, self.lane.database,
+                                  self.lane.platform_admin, (company,))
+                with self.assertRaisesRegex(WorkspaceError, "Workspace"):
+                    ensure_workspace(lane, company)
+                self.assertIsNone(self.server.workspace)
+                self.assertEqual(self.server.created_keys, 0)
+
+    def test_reused_fixed_flow_rejects_model_parameter_drift(self):
+        from test_env_trustgraph import WorkspaceError, ensure_workspace, probe_workspace
+
+        binding = ensure_workspace(self.lane, self.company)
+        for flow, parameter in (("pilot", "llm-model"), ("pilot", "embeddings-model"),
+                                ("ontology-document-index", "embeddings-model")):
+            with self.subTest(flow=flow, parameter=parameter), patch("test_env_trustgraph.connect"):
+                parameters = self.server.flows[flow]["parameters"]
+                self.assertEqual(parameters[parameter], "ontology-fixed")
+                parameters[parameter] = "another-model"
+                try:
+                    with self.assertRaisesRegex(WorkspaceError, flow + ".*" + parameter):
+                        ensure_workspace(self.lane, self.company)
+                    result = probe_workspace(binding)
+                    self.assertFalse(result.ready)
+                    self.assertTrue(any(flow in failure and parameter in failure for failure in result.failures))
+                finally:
+                    parameters[parameter] = "ontology-fixed"
 
     def test_probe_requires_scoped_storage_and_queue(self):
         from test_env_trustgraph import ensure_workspace, probe_workspace
