@@ -1,0 +1,64 @@
+# 将此文件复制到 WSL 私有运行目录并命名为 test-config.toml，权限设为 0600。
+# 密码文件可用绝对路径，或相对于配置文件的路径。文件权限为 0400 或 0600。
+# 以下密码文件路径为占位引用，密码正文保存在各自的私有文件中。
+
+[manual]
+origin = "https://ontology.lvh.me"
+database = "ontology_manual"
+company_password_file = "secrets/manual-company-password"
+
+[manual.platform_admin]
+username = "manual-admin"
+display_name = "手工环境平台管理员"
+password_file = "secrets/manual-admin-password"
+
+[[manual.companies]]
+id = "manual-buyer"
+name = "澄远科技（手工）"
+kind = "buyer"
+workspace = "manual-buyer"
+
+[[manual.companies.admins]]
+username = "manual-buyer-admin"
+display_name = "手工采购商管理员"
+
+[[manual.companies]]
+id = "manual-supplier"
+name = "北辰办公设备（手工）"
+kind = "supplier"
+workspace = "manual-supplier"
+
+[[manual.companies.admins]]
+username = "manual-supplier-admin"
+display_name = "手工供应商管理员"
+
+[auto]
+origin = "https://ontology-auto.lvh.me"
+database = "ontology_auto"
+company_password_file = "secrets/auto-company-password"
+
+[auto.platform_admin]
+username = "auto-admin"
+display_name = "自动化环境平台管理员"
+password_file = "secrets/auto-admin-password"
+
+[[auto.companies]]
+id = "auto-buyer"
+name = "澄远科技（自动化）"
+kind = "buyer"
+workspace = "auto-buyer"
+
+[[auto.companies.admins]]
+username = "auto-buyer-admin"
+display_name = "自动化采购商管理员"
+
+[[auto.companies]]
+id = "auto-supplier"
+name = "北辰办公设备（自动化）"
+kind = "supplier"
+workspace = "auto-supplier"
+
+[[auto.companies.admins]]
+username = "auto-supplier-admin"
+display_name = "自动化供应商管理员"
+password_file = "secrets/auto-supplier-admin-password"
