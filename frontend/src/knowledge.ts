@@ -26,6 +26,7 @@ export interface Term {
   label: string;
   iri: string;
   definition: string;
+  aliases?: string[];
   structure?: TermStructure;
 }
 
@@ -108,6 +109,42 @@ export interface DocumentJob {
   } | null;
 }
 
+type TBoxBatchStatus = 'draft' | 'queued' | 'running' | 'succeeded' | 'failed';
+export type TBoxCandidateStatus = 'pending' | 'approved' | 'merged' | 'rejected';
+
+export interface TBoxBatchSummary {
+  id: string;
+  status: TBoxBatchStatus;
+  createdAt: string;
+  fileCount: number;
+  firstFilename: string | null;
+  pendingCount: number;
+}
+
+export interface TBoxDocumentCandidate extends Term {
+  status: TBoxCandidateStatus;
+  version: number;
+  evidence: { fileId: string; filename: string; page: number; excerpt: string }[];
+  similar: (Term & { mergeable: boolean })[];
+  mergedIri: string | null;
+  mergedLabel: string | null;
+}
+
+export interface TBoxDocumentBatch {
+  id: string;
+  status: TBoxBatchStatus;
+  tboxRevision: number | null;
+  currentRevision: number;
+  error: string | null;
+  selectedJobs: string[];
+  files: DocumentJob[];
+  classNames: Record<string, string>;
+  candidates: TBoxDocumentCandidate[];
+}
+
+export type TBoxReviewCommand = { action: 'save' | 'approve' | 'merge' | 'reject'; version: number;
+  definition?: string; targetIri?: string; currentRevision?: number };
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) {
     super(message);
@@ -156,6 +193,37 @@ export const retryDocumentExtraction = (company: CompanyId, id: string, signal: 
 
 export const previewDocumentJob = async (company: CompanyId, id: string, signal: AbortSignal) =>
   (await checkedFetch(jobsPath(company, id) + '/source', { signal })).blob();
+
+const tboxBatchesPath = (company: CompanyId, id?: string) =>
+  companyPath(company) + '/tbox-document-batches' + (id ? '/' + encodeURIComponent(id) : '');
+
+export const listTBoxBatches = (company: CompanyId, offset: number, signal: AbortSignal) =>
+  request<TBoxBatchSummary[]>(tboxBatchesPath(company) + '?offset=' + offset, { signal });
+
+export const getTBoxBatch = (company: CompanyId, id: string, signal: AbortSignal) =>
+  request<TBoxDocumentBatch>(tboxBatchesPath(company, id), { signal });
+
+export const createTBoxBatch = (company: CompanyId, signal: AbortSignal) =>
+  request<{ id: string }>(tboxBatchesPath(company), { method: 'POST', signal });
+
+export function addTBoxBatchFile(company: CompanyId, id: string, file: File, signal: AbortSignal) {
+  const form = new FormData();
+  form.append('file', file);
+  return request<DocumentJob>(tboxBatchesPath(company, id) + '/files', { method: 'POST', body: form, signal });
+}
+
+export const retryTBoxBatchFile = (company: CompanyId, id: string, jobId: string, signal: AbortSignal) =>
+  request<DocumentJob>(tboxBatchesPath(company, id) + '/files/' + encodeURIComponent(jobId) + '/retry', { method: 'POST', signal });
+
+export const extractTBoxBatch = (company: CompanyId, id: string, jobIds: string[], signal: AbortSignal) =>
+  request<{ id: string; status: TBoxBatchStatus }>(tboxBatchesPath(company, id) + '/extract', {
+    ...json('POST', { jobIds }), signal,
+  });
+
+export const reviewTBoxCandidate = (company: CompanyId, id: string, candidate: string, command: TBoxReviewCommand, signal: AbortSignal) =>
+  request<TBoxDocumentBatch>(tboxBatchesPath(company, id) + '/candidates/' + encodeURIComponent(candidate), {
+    ...json('PATCH', command), signal,
+  });
 
 export async function getSession(signal: AbortSignal) {
   try {

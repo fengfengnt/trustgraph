@@ -19,6 +19,7 @@ sys.path[:0] = [str(ONTOLOGY), str(ONTOLOGY.parents[1] / "backend")]
 
 from graph_queries import ANSWER
 from main import ANSWER_PROMPT, EXTRACT_PROMPT
+from tbox_extraction import PROMPT as TBOX_PROMPT
 
 
 def chat(system, prompt, model="ontology-fixed"):
@@ -49,6 +50,48 @@ class TestFixedProvider(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("message", response.json()["error"])
                 self.assertNotIn("choices", response.json())
+
+    def test_tbox_extraction_uses_registered_document_evidence(self):
+        pdf = PdfReader(ONTOLOGY / "fixtures/buyer-primary.pdf")
+        pages = [{"page": i, "text": page.extract_text()} for i, page in enumerate(pdf.pages, 1)]
+        response = self.client.post("/v1/chat/completions", json=chat(TBOX_PROMPT, {"pages": pages, "tbox": []}))
+        self.assertEqual(response.status_code, 200, response.text)
+        candidates = json.loads(response.json()["choices"][0]["message"]["content"])["candidates"]
+        self.assertEqual([item["kind"] for item in candidates], ["class", "attribute", "attribute"])
+        for item in candidates:
+            self.assertIn(item["evidence"][0]["excerpt"], pages[item["evidence"][0]["page"] - 1]["text"])
+        self.assertEqual(self.client.post("/v1/chat/completions", json=chat(TBOX_PROMPT, {
+            "pages": [{"page": 1, "text": "client private data"}], "tbox": [],
+        })).status_code, 400)
+
+    def test_live_tbox_extraction_keeps_the_synthetic_document_boundary(self):
+        from fixtures import MANIFEST
+        from live_model import app
+
+        role = MANIFEST["roles"]["buyer"]
+        pdf = PdfReader(ONTOLOGY / "fixtures/buyer-primary.pdf")
+        pages = [{"page": i, "text": page.extract_text()} for i, page in enumerate(pdf.pages, 1)]
+        tbox = [{"iri": role["namespace"] + name, **term, "definition": "private definition"}
+                for name, term in role["terms"].items()]
+        client = self.enterContext(TestClient(app))
+        with (
+            patch("live_model.vendor_config", return_value=("test-live", "https://provider.invalid", "test-token")),
+            patch("live_model.httpx.post") as outbound,
+        ):
+            outbound.return_value.json.return_value = {"choices": [{"message": {"content": '{"candidates":[]}'}}]}
+            rejected = client.post("/v1/chat/completions", json=chat(TBOX_PROMPT, {
+                "pages": [{"page": 1, "text": "unregistered private document"}], "tbox": tbox,
+            }, model="test-live"))
+            self.assertEqual(rejected.status_code, 400)
+            outbound.assert_not_called()
+            accepted = client.post("/v1/chat/completions", json=chat(TBOX_PROMPT, {
+                "filename": "private filename.pdf", "pages": pages, "tbox": tbox,
+            }, model="test-live"))
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            outbound.assert_called_once()
+            content = outbound.call_args.kwargs["json"]["messages"][0]["content"]
+            self.assertNotIn("private filename.pdf", content)
+            self.assertNotIn("private definition", content)
 
     def test_extraction_preserves_literal_evidence_and_physical_page(self):
         root = ONTOLOGY / "fixtures"

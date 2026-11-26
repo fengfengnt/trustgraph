@@ -13,6 +13,7 @@ from pypdf import PdfReader
 
 from fixture_model import ANSWER_PROMPT, EXTRACT_PROMPT, GRAPH_ANSWER, UnmatchedRequest, chat_request, physical_pages, unmatched
 from fixtures import MANIFEST, ROOT
+from tbox_extraction import PROMPT as TBOX_PROMPT
 
 
 app = FastAPI()
@@ -119,13 +120,13 @@ def whitelist_question(system, payload):
     return {"question": question, "facts": facts}, bindings
 
 
-def clean_response(response, bindings):
+def clean_response(response, bindings, collection="facts"):
     content = response["choices"][0]["message"]["content"].strip()
     if content.startswith("``") and content.endswith("``"):
         content = content.split("\n", 1)[-1][:-3].strip()
     result = json.loads(content)
     if bindings is None:
-        if not isinstance(result.get("facts"), list):
+        if not isinstance(result.get(collection), list):
             raise ValueError("unstructured extraction")
     else:
         if not isinstance(result.get("answer"), str) or not isinstance(result.get("citations"), list):
@@ -142,7 +143,7 @@ def complete(body: dict):
     try:
         system, text = chat_request(body)
         request = json.loads(text)
-        if system == EXTRACT_PROMPT:
+        if system in (EXTRACT_PROMPT, TBOX_PROMPT):
             approved, bindings = whitelist_extraction(request)
         elif system in (ANSWER_PROMPT, GRAPH_ANSWER):
             approved, bindings = whitelist_question(system, request)
@@ -159,7 +160,7 @@ def complete(body: dict):
             json={"model": model, "messages": [{"role": "user", "content": prompt}]})
         response.raise_for_status()
         result = response.json()
-        output = clean_response(result, bindings)
+        output = clean_response(result, bindings, "candidates" if system == TBOX_PROMPT else "facts")
         usage = result.get("usage") or {}
         incoming = int(usage.get("prompt_tokens") or 0)
         outgoing = int(usage.get("completion_tokens") or 0)

@@ -1,4 +1,4 @@
-import { Alert, Button, Form, Input, Select, Space, Typography } from 'antd';
+import { Alert, Button, Form, Input, Select, Space, Tag, Typography } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, termKinds, valueTypes, type Term, type TermDraft, type TermKind, type TermSaveReceipt, type ValueType } from '../knowledge';
 
@@ -139,6 +139,10 @@ export default function TBoxTermForm({ term, terms, revision, preset, fixedKind,
         </Form.Item>
       </div>
       {term.iri && <Form.Item label="IRI"><Typography.Text code copyable>{term.iri}</Typography.Text></Form.Item>}
+      {term.iri && kind === 'class' && <Form.Item label="相似名称">
+        {term.aliases?.length ? <Space wrap>{term.aliases.map(name => <Tag key={name}>{name}</Tag>)}</Space>
+          : <Typography.Text type="secondary">暂无已确认的相似名称</Typography.Text>}
+      </Form.Item>}
       {kind === 'relation' && <>
         <div className="form-columns">
           <Form.Item label="起点类" name="sourceClassId">

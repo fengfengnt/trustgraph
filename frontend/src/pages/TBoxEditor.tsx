@@ -173,6 +173,7 @@ export default function TBoxEditor({ company, terms, revision, onSave, onRefresh
           <ProCard variant="outlined" title={selectedClass?.label ?? '类详情'}>
             {selectedClass ? <>
               {selectedClass.definition && <p className="tbox-class-definition">{selectedClass.definition}</p>}
+              {Boolean(selectedClass.aliases?.length) && <p className="tbox-class-definition">相似名称 · {selectedClass.aliases?.join('、')}</p>}
               <Space wrap>
                 <Button onClick={() => editOnGraph(selectedClass.id)}>编辑类</Button>
                 <Button onClick={() => startOnGraph('attribute', { ownerClassId: selectedClass.id })}>添加属性</Button>

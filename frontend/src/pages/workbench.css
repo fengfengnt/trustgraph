@@ -146,6 +146,31 @@ body {
 .form-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .abox-grid > *, .tbox-grid > * { min-width: 0; }
 
+.tbox-documents-page { padding: 16px clamp(8px, 2vw, 20px) 24px; }
+.tbox-batch-select { width: min(390px, 58vw); }
+.tbox-review-filters { margin-block: 10px 14px; }
+.tbox-review-filters .ant-select { min-width: 92px; }
+.tbox-review-iri, .tbox-review-structure { display: block; overflow-wrap: anywhere; }
+.tbox-review-structure { color: #52647f; }
+.tbox-similar-dot { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; background: #c63240; }
+.tbox-definition-button {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  text-decoration: underline dotted #245bdc;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.tbox-definition-editor { width: 100%; }
+.tbox-evidence, .tbox-comparison { max-width: min(100%, 730px); }
+.tbox-evidence blockquote { margin: 4px 0 12px; padding-inline-start: 10px; border-inline-start: 2px solid #245bdc; }
+.tbox-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 12px; }
+.tbox-comparison section, .tbox-match { display: grid; justify-items: start; gap: 6px; overflow-wrap: anywhere; }
+.tbox-match { padding: 8px 10px; border: 1px solid #dce6f3; border-radius: 6px; background: white; }
+
 .tbox-graph-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(220px, 29%);

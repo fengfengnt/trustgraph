@@ -173,6 +173,17 @@ entry = "tests.ontology.test_tbox_graph:tbox_graph_browser"
 success = "Chrome 关系图写入、版本冲突、企业切换及测试数据恢复通过。"
 
 [[case]]
+id = "tbox.documents"
+title = "资料构建 TBox、类合并与相似名称复用"
+tags = ["tbox","document"]
+roles = ["buyer"]
+mode = "fixed"
+scope = "empty"
+requires = []
+entry = "tests.ontology.test_tbox_documents:tbox_documents"
+success = "Docling 和固定模型抽取、原文、合并引用映射、后续批次复用及空环境清理通过。"
+
+[[case]]
 id = "document.upload"
 title = "异步 PDF 上传、解析页表、原件一致性与去重"
 tags = ["document","upload"]

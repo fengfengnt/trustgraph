@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS tbox_terms (
 );
 
 ALTER TABLE tbox_terms
+    ADD COLUMN IF NOT EXISTS aliases text[] NOT NULL DEFAULT '{}',
     ADD COLUMN IF NOT EXISTS source_class_id uuid,
     ADD COLUMN IF NOT EXISTS target_class_id uuid,
     ADD COLUMN IF NOT EXISTS owner_class_id uuid,
@@ -132,7 +133,6 @@ CREATE TABLE IF NOT EXISTS document_jobs (
     result jsonb,
     document_id uuid,
     PRIMARY KEY (company_id,id),
-    UNIQUE (company_id,sha256,tbox_revision),
     FOREIGN KEY (company_id,document_id) REFERENCES source_documents(company_id,id),
     CHECK ((status = 'succeeded') = (document_id IS NOT NULL AND result IS NOT NULL)),
     CHECK ((status = 'succeeded') = (content IS NULL))
@@ -141,6 +141,48 @@ CREATE TABLE IF NOT EXISTS document_jobs (
 CREATE INDEX IF NOT EXISTS document_jobs_queue ON document_jobs(created_at,id) WHERE status='queued';
 CREATE INDEX IF NOT EXISTS document_jobs_company_date ON document_jobs(company_id,created_at DESC,id);
 ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS extraction_started_at timestamptz;
+ALTER TABLE document_jobs ADD COLUMN IF NOT EXISTS purpose text NOT NULL DEFAULT 'abox'
+    CHECK (purpose IN ('abox','tbox'));
+ALTER TABLE document_jobs DROP CONSTRAINT IF EXISTS document_jobs_company_id_sha256_tbox_revision_key;
+CREATE UNIQUE INDEX IF NOT EXISTS document_jobs_company_purpose_revision
+    ON document_jobs(company_id,sha256,tbox_revision,purpose);
+
+CREATE TABLE IF NOT EXISTS tbox_document_batches (
+    company_id text NOT NULL REFERENCES companies(id),
+    id uuid NOT NULL,
+    job_ids uuid[] NOT NULL DEFAULT '{}',
+    selected_jobs uuid[] NOT NULL DEFAULT '{}',
+    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','queued','running','succeeded','failed')),
+    tbox_revision integer,
+    terms jsonb,
+    attempt integer NOT NULL DEFAULT 0,
+    started_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    error text,
+    PRIMARY KEY (company_id,id)
+);
+
+CREATE INDEX IF NOT EXISTS tbox_document_batches_queue ON tbox_document_batches(created_at,id) WHERE status='queued';
+
+CREATE TABLE IF NOT EXISTS tbox_document_candidates (
+    company_id text NOT NULL,
+    batch_id uuid NOT NULL,
+    id uuid NOT NULL,
+    kind text NOT NULL CHECK (kind IN ('class','relation','attribute')),
+    label text NOT NULL,
+    definition text NOT NULL,
+    structure jsonb NOT NULL,
+    evidence jsonb NOT NULL,
+    similar_iris text[] NOT NULL,
+    status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','merged','rejected')),
+    version integer NOT NULL DEFAULT 1,
+    merged_id uuid,
+    merged_iri text,
+    decided_by text REFERENCES app_users(username),
+    decided_at timestamptz,
+    PRIMARY KEY (company_id,batch_id,id),
+    FOREIGN KEY (company_id,batch_id) REFERENCES tbox_document_batches(company_id,id)
+);
 
 CREATE TABLE IF NOT EXISTS document_chunks (
     company_id text NOT NULL,

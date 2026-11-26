@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from fixtures import MANIFEST, extraction_fact
 from graph_queries import ANSWER as GRAPH_ANSWER
 from main import ANSWER_PROMPT, EXTRACT_PROMPT
+from tbox_extraction import PROMPT as TBOX_PROMPT
 
 
 MODEL = "ontology-fixed"
@@ -59,7 +60,7 @@ def physical_pages(raw_pages):
     return {page["page"]: " ".join(page["text"].split()) for page in raw_pages}
 
 
-def extract(payload):
+def registered_document(payload):
     pages = physical_pages(payload["pages"])
     cases = [case for case in MANIFEST["cases"].values()
              if re.search(r"(?<!\S)" + re.escape(case["marker"]) + r"(?!\S)", pages[1])]
@@ -69,6 +70,32 @@ def extract(payload):
     expected = [extraction_fact(role, fact) for fact in role["facts"]]
     if any(fact["excerpt"] not in pages.get(fact["page"], "") for fact in expected):
         raise UnmatchedRequest("Fixed PDF evidence does not match the expected physical pages")
+    return pages, role, expected
+
+
+def extract_tbox(payload):
+    _, role, facts = registered_document(payload)
+    present = {(term["kind"], term["iri"]) for term in payload["tbox"]}
+    class_key = role["facts"][0]["subject_type"]
+    class_label = role["terms"][class_key]["label"] + "记录"
+    class_iri = role["namespace"] + class_key
+    def quote(fact):
+        return [{"page": fact["page"], "excerpt": fact["excerpt"]}]
+    candidates = [{
+        "kind": "class", "label": class_label, "definition": "记录合同的采购或供货约定。",
+        "similarIris": [class_iri] if ("class", class_iri) in present else [], "evidence": quote(facts[0]),
+    }]
+    for fact, definition in zip(facts, role["facts"], strict=True):
+        candidates.append({
+            "kind": "attribute", "label": role["terms"][definition["predicate"]]["label"],
+            "definition": "合同记载的" + role["terms"][definition["predicate"]]["label"] + "。",
+            "ownerClass": class_label, "valueType": "text", "evidence": quote(fact),
+        })
+    return {"candidates": candidates}
+
+
+def extract(payload):
+    pages, _, expected = registered_document(payload)
     revision = re.search(r"(?<!\S)Ontology revision input (ontology-reg-[a-f0-9]{32})(?!\S)", pages[1])
     if revision:
         iri = f"urn:yunhe:{revision[1]}:RevisionCheck"
@@ -130,6 +157,8 @@ def complete(body: dict):
         payload = json.loads(prompt)
         if system == EXTRACT_PROMPT:
             result = extract(payload)
+        elif system == TBOX_PROMPT:
+            result = extract_tbox(payload)
         elif system in (ANSWER_PROMPT, GRAPH_ANSWER):
             result = answer(system, payload)
         else:

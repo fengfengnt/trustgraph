@@ -12,6 +12,7 @@ from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
 from auth import database, require_company
+from tbox_terms import read_abox_terms
 
 MAX_PDF_BYTES = 8 * 1024 * 1024
 MAX_PAGES = 8
@@ -112,24 +113,25 @@ def queue_document(company: str, file: UploadFile):
     filename, content = read_upload(file)
     if not content.startswith(b"%PDF-"):
         raise HTTPException(422, "请上传 PDF")
-    digest = sha256(content).hexdigest()
     with database() as connection:
         revision = connection.execute("""
             SELECT tbox_revision FROM companies WHERE id=%s FOR SHARE
         """, (company,)).fetchone()["tbox_revision"]
-        terms = connection.execute("""
-            SELECT kind,label,iri,definition FROM tbox_terms WHERE company_id=%s ORDER BY iri
-        """, (company,)).fetchall()
-        job = connection.execute(f"""
-            INSERT INTO document_jobs(company_id,id,filename,sha256,content,tbox_revision,terms)
-            VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT (company_id,sha256,tbox_revision) DO NOTHING
-            RETURNING {JOB_FIELDS}
-        """, (company, uuid4(), filename, digest, content, revision, Jsonb(terms))).fetchone()
-        if job:
-            return job
-        return connection.execute(f"""
-            SELECT {JOB_FIELDS} FROM document_jobs WHERE company_id=%s AND sha256=%s AND tbox_revision=%s
-        """, (company, digest, revision)).fetchone()
+        return queue_parse_job(connection, company, filename, content, revision, read_abox_terms(connection, company), "abox")
+
+
+def queue_parse_job(connection, company, filename, content, revision, terms, purpose):
+    digest = sha256(content).hexdigest()
+    job = connection.execute(f"""
+        INSERT INTO document_jobs(company_id,id,filename,sha256,content,tbox_revision,terms,purpose)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+        ON CONFLICT (company_id,sha256,tbox_revision,purpose) DO NOTHING
+        RETURNING {JOB_FIELDS}
+    """, (company, uuid4(), filename, digest, content, revision, Jsonb(terms), purpose)).fetchone()
+    return job or connection.execute(f"""
+        SELECT {JOB_FIELDS} FROM document_jobs
+        WHERE company_id=%s AND sha256=%s AND tbox_revision=%s AND purpose=%s
+    """, (company, digest, revision, purpose)).fetchone()
 
 
 @router.get("")
@@ -138,7 +140,8 @@ def list_jobs(company: str, offset: int = 0):
         raise HTTPException(422, "无效的分页位置")
     with database() as connection:
         return connection.execute(f"""
-            SELECT {JOB_FIELDS} FROM document_jobs WHERE company_id=%s ORDER BY created_at DESC,id LIMIT 50 OFFSET %s
+            SELECT {JOB_FIELDS} FROM document_jobs WHERE company_id=%s AND purpose='abox'
+            ORDER BY created_at DESC,id LIMIT 50 OFFSET %s
         """, (company, offset)).fetchall()
 
 
@@ -146,7 +149,7 @@ def list_jobs(company: str, offset: int = 0):
 def job_detail(company: str, job_id: UUID):
     with database() as connection:
         row = connection.execute(f"""
-            SELECT {JOB_FIELDS},result FROM document_jobs WHERE company_id=%s AND id=%s
+            SELECT {JOB_FIELDS},result FROM document_jobs WHERE company_id=%s AND id=%s AND purpose='abox'
         """, (company, job_id)).fetchone()
     if not row:
         raise HTTPException(404, "处理任务不存在")
@@ -160,7 +163,7 @@ def preview_source(company: str, job_id: UUID):
             SELECT j.filename, coalesce(j.content, d.content) AS content
             FROM document_jobs j LEFT JOIN source_documents d
                 ON (d.company_id,d.id)=(j.company_id,j.document_id)
-            WHERE j.company_id=%s AND j.id=%s
+            WHERE j.company_id=%s AND j.id=%s AND j.purpose='abox'
         """, (company, job_id)).fetchone()
     if not row:
         raise HTTPException(404, "处理任务不存在")
@@ -191,19 +194,23 @@ def preview_source(company: str, job_id: UUID):
 def retry_job(company: str, job_id: UUID):
     require_job_submission(company)
     with database() as connection:
-        row = connection.execute(f"""
-            UPDATE document_jobs SET status='queued',attempt=attempt+1,started_at=NULL,finished_at=NULL,error=NULL
-            WHERE company_id=%s AND id=%s AND status='failed'
-            RETURNING {JOB_FIELDS}
-        """, (company, job_id)).fetchone()
-        if row:
-            return row
-        existing = connection.execute(
-            "SELECT 1 FROM document_jobs WHERE company_id=%s AND id=%s", (company, job_id)
-        ).fetchone()
-        if not existing:
-            raise HTTPException(404, "处理任务不存在")
-        raise HTTPException(409, "仅失败任务可重试")
+        return retry_parse_job(connection, company, job_id, "abox")
+
+
+def retry_parse_job(connection, company, job_id, purpose):
+    row = connection.execute(f"""
+        UPDATE document_jobs SET status='queued',attempt=attempt+1,started_at=NULL,finished_at=NULL,error=NULL
+        WHERE company_id=%s AND id=%s AND purpose=%s AND status='failed'
+        RETURNING {JOB_FIELDS}
+    """, (company, job_id, purpose)).fetchone()
+    if row:
+        return row
+    existing = connection.execute(
+        "SELECT 1 FROM document_jobs WHERE company_id=%s AND id=%s AND purpose=%s", (company, job_id, purpose)
+    ).fetchone()
+    if not existing:
+        raise HTTPException(404, "处理任务不存在")
+    raise HTTPException(409, "仅失败任务可重试")
 
 
 @router.post("/{job_id}/retry-extraction", status_code=202)
@@ -213,13 +220,13 @@ def retry_extraction(company: str, job_id: UUID):
         row = connection.execute(f"""
             UPDATE document_jobs SET result=jsonb_set(result,'{{extractionStatus}}','"queued"'),
                 extraction_started_at=NULL
-            WHERE company_id=%s AND id=%s AND status='succeeded'
+            WHERE company_id=%s AND id=%s AND purpose='abox' AND status='succeeded'
               AND result->>'extractionStatus' IN ('failed','empty')
             RETURNING {JOB_FIELDS},result
         """, (company, job_id)).fetchone()
         if row:
             return row
-        existing = connection.execute("SELECT 1 FROM document_jobs WHERE company_id=%s AND id=%s",
+        existing = connection.execute("SELECT 1 FROM document_jobs WHERE company_id=%s AND id=%s AND purpose='abox'",
                                       (company, job_id)).fetchone()
         if not existing:
             raise HTTPException(404, "处理任务不存在")

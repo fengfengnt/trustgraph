@@ -19,14 +19,16 @@ import DocumentSearch from './DocumentSearch';
 import GraphTools from './GraphTools';
 import KnowledgeAsk from './KnowledgeAsk';
 import TBoxEditor from './TBoxEditor';
+import TBoxDocuments from './TBoxDocuments';
 import TemplateAdmin from './TemplateAdmin';
 import './workbench.css';
 
-type View = 'tbox' | 'abox' | 'ask' | 'templates' | 'documents' | 'document-search' | 'graph';
+type View = 'tbox' | 'tbox-documents' | 'abox' | 'ask' | 'templates' | 'documents' | 'document-search' | 'graph';
 type WorkspaceTabs = { active: View; open: View[]; document?: { id: string; name: string; visit: number } };
 
 const pages = {
   tbox: { label: '企业本体 TBox', icon: <PartitionOutlined /> },
+  'tbox-documents': { label: '从资料构建 TBox', icon: <FileTextOutlined /> },
   abox: { label: 'ABox 审核', icon: <AuditOutlined /> },
   ask: { label: '企业知识问答', icon: <MessageOutlined /> },
   documents: { label: '企业资料库', icon: <FileTextOutlined /> },
@@ -142,6 +144,7 @@ function WorkbenchShell({ session: { user, companies: initialCompanies }, onLogo
             onClick={({ key }) => openPage(key as View)}
             items={[
               { key: 'tbox', ...pages.tbox },
+              { key: 'tbox-documents', ...pages['tbox-documents'] },
               { key: 'documents', ...pages.documents },
               { key: 'document-search', ...pages['document-search'] },
               { key: 'abox', icon: pages.abox.icon, label: (
@@ -176,6 +179,9 @@ function WorkbenchShell({ session: { user, companies: initialCompanies }, onLogo
                 : knowledge && (key === 'tbox'
                   ? <TBoxEditor company={company} terms={knowledge.terms} revision={knowledge.tboxRevision}
                       onSave={saveTerm} onRefresh={refresh} onImport={retry} />
+                  : key === 'tbox-documents'
+                    ? <TBoxDocuments company={company} active={workspace.active === 'tbox-documents'}
+                        enabled={knowledge.documentJobsEnabled === true} onWritten={refresh} />
                   : key === 'abox'
                     ? <ABoxReview key={workspace.document?.visit ?? 'all'} company={company}
                         facts={knowledge.facts} template={knowledge.template} document={workspace.document}

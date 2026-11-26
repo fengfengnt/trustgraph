@@ -42,3 +42,19 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaises(HTTPException) as result:
             read_pages(b"not a PDF")
         self.assertEqual(result.exception.status_code, 422)
+
+    def test_structured_schema_constrains_subject_and_relation_target(self):
+        terms = [
+            {"kind": "class", "iri": "urn:test:contract"},
+            {"kind": "class", "iri": "urn:test:supplier", "aliases": ["供货商"]},
+            {"kind": "relation", "iri": "urn:test:provided-by", "label": "由其供货",
+             "sourceClassIri": "urn:test:contract", "targetClassIri": "urn:test:supplier"},
+        ]
+        pages = ["ORBIT-7431 supplied by ACME."]
+        fact = {**self.fact, "predicate_iri": "urn:test:provided-by", "object": "ACME",
+                "object_type": "urn:test:supplier", "excerpt": pages[0]}
+        bad_subject = {**fact, "subject_type": "urn:test:supplier"}
+        wrong_target = {**fact, "object_type": "urn:test:contract"}
+        self.assertEqual(len(extract_candidates(Model([fact, bad_subject, wrong_target]), terms, pages)), 1)
+        with self.assertRaises(HTTPException):
+            extract_candidates(Model([bad_subject, wrong_target]), terms, pages)

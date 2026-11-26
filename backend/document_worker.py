@@ -12,6 +12,7 @@ from document_jobs import ParsedDocument, add_candidates, save_document
 from document_search import persist_chunks, run_index_once
 from graph_index import run_graph_index_once
 from main import extract_candidates
+from tbox_documents import run_batch_once
 from trustgraph_client import TrustGraph, TrustGraphError
 
 PARSE_FLOW = "ontology-docling-parse"
@@ -114,13 +115,13 @@ def finish(job, *, parsed=None, error=None):
             return
         document, created = save_document(connection, job["company_id"], job["filename"], job["sha256"],
                                           job["content"], job["tbox_revision"])
-        persist_chunks(connection, job["company_id"], document, parsed.pages)
-        prior = connection.execute("SELECT 1 FROM abox_facts WHERE company_id=%s AND document_id=%s LIMIT 1",
-                                   (job["company_id"], document)).fetchone()
         result = parsed.model_dump()
-        result["candidateCount"] = 0
-        result["existingDocument"] = not created
-        result["extractionStatus"] = "succeeded" if prior else "queued"
+        if job["purpose"] == "abox":
+            persist_chunks(connection, job["company_id"], document, parsed.pages)
+            prior = connection.execute("SELECT 1 FROM abox_facts WHERE company_id=%s AND document_id=%s LIMIT 1",
+                                       (job["company_id"], document)).fetchone()
+            result.update(candidateCount=0, existingDocument=not created,
+                          extractionStatus="succeeded" if prior else "queued")
         connection.execute("""
             UPDATE document_jobs SET status='succeeded',document_id=%s,result=%s,content=NULL,finished_at=now()
             WHERE company_id=%s AND id=%s AND attempt=%s
@@ -148,13 +149,14 @@ def run_extraction_once():
         connection.execute("""
             UPDATE document_jobs SET result=result || '{"extractionStatus":"failed","extractionError":"抽取超时，可重试"}',
                 extraction_started_at=NULL
-            WHERE result->>'extractionStatus'='running' AND extraction_started_at <= now() - %s * interval '1 second'
+            WHERE purpose='abox' AND result->>'extractionStatus'='running'
+                AND extraction_started_at <= now() - %s * interval '1 second'
         """, (JOB_LEASE,))
         job = connection.execute("""
             UPDATE document_jobs SET extraction_started_at=now(),result=result || '{"extractionStatus":"running"}'
             WHERE (company_id,id)=(
                 SELECT company_id,id FROM document_jobs
-                WHERE status='succeeded' AND result->>'extractionStatus'='queued'
+                WHERE purpose='abox' AND status='succeeded' AND result->>'extractionStatus'='queued'
                 ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED
             ) RETURNING *
         """).fetchone()
@@ -203,9 +205,10 @@ if __name__ == "__main__":
         try:
             parsed = run_once()
             extracted = run_extraction_once()
+            tbox_extracted = run_batch_once(JOB_LEASE)
             indexed = run_index_once(parse_pdf)
             graphed = run_graph_index_once()
-            if parsed or extracted or indexed or graphed:
+            if parsed or extracted or tbox_extracted or indexed or graphed:
                 continue
         except psycopg.Error:
             log.exception("数据库任务处理失败")
