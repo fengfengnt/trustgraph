@@ -8,7 +8,7 @@ from tests.ontology.test_browser import _wait
 
 
 def tbox_documents(ctx):
-    ctx.target.validate("fixed")
+    ctx.target.validate("empty")
     client = ctx.session()
     base = f"/api/companies/{_company(ctx)}"
     batches = base + "/tbox-document-batches"
