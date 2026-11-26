@@ -130,15 +130,20 @@ class _RoutedSocketEndpoint:
                 {"error": "unknown kind"}, status=404,
             )
 
-        token = request.query.get("token", "")
-        if not token:
-            return auth_failure()
-
         from . socket import _QueryTokenRequest
+
+        authorization = request.headers.get("Authorization")
+        if authorization is not None:
+            if not authorization.startswith("Bearer ") or not authorization[7:].strip():
+                return auth_failure()
+            auth_request = request
+        else:
+            token = request.query.get("token", "")
+            if not token:
+                return auth_failure()
+            auth_request = _QueryTokenRequest(token)
         try:
-            identity = await self.auth.authenticate(
-                _QueryTokenRequest(token)
-            )
+            identity = await self.auth.authenticate(auth_request)
         except web.HTTPException as e:
             return e
 

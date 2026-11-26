@@ -7,6 +7,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import secrets
 import ssl
@@ -93,6 +94,16 @@ def install_example(state):
     if path.exists():
         return
     example = (SOURCE.parent / "deploy/ontology-wsl/test-config.example.toml").read_text(encoding="utf-8")
+    example, _, initial_passwords_toml = example.partition("\n[wsl_manual_initial_passwords]\n")
+    initial_passwords = {}
+    if initial_passwords_toml and "wsl" in platform.release().lower():
+        defaults = tomllib.loads(initial_passwords_toml)
+        for account in ("admin", "company"):
+            password = defaults.get(account)
+            if (not isinstance(password, str) or not 12 <= len(password) <= 128
+                    or not password.strip() or any(char in password for char in "\r\n\0")):
+                raise FixtureBlocked("WSL 手工验收初始密码必须为 12 至 128 个字符且不能换行")
+            initial_passwords[f"secrets/manual-{account}-password"] = password
     for lane in ("manual", "auto"):
         for role, role_name in (("buyer", "采购商"), ("supplier", "供应商")):
             ident = f"{lane}-{role}-peer"
@@ -119,7 +130,8 @@ password_file = "secrets/auto-buyer-rotation-password"
     for reference in re.findall(r'password_file\s*=\s*"(secrets/[a-z0-9-]+)"', example):
         secret = state / reference
         if not secret.exists():
-            atomic_write(secret, secrets.token_urlsafe(32) + "\n")
+            password = initial_passwords.get(reference) or secrets.token_urlsafe(32)
+            atomic_write(secret, password + "\n")
     atomic_write(path, example)
 
 

@@ -1,0 +1,31 @@
+services:
+  ontology-pilot-gateway:
+    image: docker.io/trustgraph/trustgraph-flow:2.11.7
+    command:
+      - api-gateway
+      - --pubsub-backend
+      - rabbitmq
+      - --rabbitmq-host
+      - rabbitmq
+      - --timeout
+      - '120'
+      - --port
+      - '8088'
+      - --log-level
+      - INFO
+    environment:
+      RABBITMQ_USERNAME: trustgraph
+      RABBITMQ_PASSWORD: ${TG_RABBITMQ_PASSWORD:?}
+    networks:
+      - trustgraph
+    ports:
+      - '127.0.0.1:18088:8088'
+    volumes:
+      - ./gateway-manager.py:/usr/local/lib/python3.14/site-packages/trustgraph/gateway/endpoint/manager.py:ro
+    mem_limit: 512m
+    restart: unless-stopped
+
+networks:
+  trustgraph:
+    external: true
+    name: yunhezhiyuan-uat-trustgraph

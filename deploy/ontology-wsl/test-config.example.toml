@@ -1,6 +1,6 @@
-# 将此文件复制到 WSL 私有运行目录并命名为 test-config.toml，权限设为 0600。
+# 启动脚本根据此样例生成 WSL 私有运行配置 test-config.toml，权限为 0600。
 # 密码文件可用绝对路径，或相对于配置文件的路径。文件权限为 0400 或 0600。
-# 以下密码文件路径为占位引用，密码正文保存在各自的私有文件中。
+# 运行配置仅保存密码文件引用。
 
 [manual]
 origin = "https://ontology.lvh.me"
@@ -62,3 +62,8 @@ workspace = "auto-supplier"
 username = "auto-supplier-admin"
 display_name = "自动化供应商管理员"
 password_file = "secrets/auto-supplier-admin-password"
+
+[wsl_manual_initial_passwords]
+# 请保留在样例末尾。仅供本机 WSL 首次初始化手工验收使用，已有密码文件优先。
+admin = "Ontology-WSL-Admin!"
+company = "Ontology-WSL-Company!"

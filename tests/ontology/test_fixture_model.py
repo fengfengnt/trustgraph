@@ -175,6 +175,56 @@ class TestFixedProvider(unittest.TestCase):
 
 
 class TestFixturePreparation(unittest.TestCase):
+    def test_wsl_first_init_seeds_only_manual_login_passwords(self):
+        from test_env_bootstrap import install_example, load_config
+
+        with TemporaryDirectory() as directory, patch("platform.release", return_value="6.18.33.2-microsoft-standard-WSL2"):
+            state = Path(directory)
+            install_example(state)
+            config_path = state / "test-config.toml"
+            config = load_config(config_path)
+            self.assertEqual(config.manual.platform_admin.password, "Ontology-WSL-Admin!")
+            self.assertEqual([company.admins[0].password for company in config.manual.companies[:2]],
+                             ["Ontology-WSL-Company!"] * 2)
+            manual_defaults = {"Ontology-WSL-Admin!", "Ontology-WSL-Company!"}
+            self.assertTrue(manual_defaults.isdisjoint(
+                [config.auto.platform_admin.password, *(admin.password for company in config.auto.companies for admin in company.admins),
+                 *(company.admins[0].password for company in config.manual.companies[2:])]
+            ))
+            for password in manual_defaults:
+                self.assertNotIn(password, config_path.read_text(encoding="utf-8"))
+
+    def test_first_init_preserves_existing_passwords_and_rerun_keeps_config(self):
+        from test_env_bootstrap import atomic_write, install_example, load_config
+
+        with TemporaryDirectory() as directory, patch("platform.release", return_value="6.18.33.2-microsoft-standard-WSL2"):
+            state = Path(directory)
+            secrets_dir = state / "secrets"
+            secrets_dir.mkdir()
+            admin_password = secrets_dir / "manual-admin-password"
+            company_password = secrets_dir / "manual-company-password"
+            atomic_write(admin_password, "already-set-local-admin\n")
+            install_example(state)
+            config_path = state / "test-config.toml"
+            self.assertEqual(load_config(config_path).manual.platform_admin.password, "already-set-local-admin")
+            atomic_write(company_password, "updated-local-company\n")
+            previous = config_path.read_bytes()
+            install_example(state)
+            self.assertEqual(config_path.read_bytes(), previous)
+            config = load_config(config_path)
+            self.assertEqual(config.manual.platform_admin.password, "already-set-local-admin")
+            self.assertEqual(config.manual.companies[0].admins[0].password, "updated-local-company")
+
+    def test_first_init_outside_wsl_keeps_random_manual_passwords(self):
+        from test_env_bootstrap import install_example, load_config
+
+        with TemporaryDirectory() as directory, patch("platform.release", return_value="6.12.0-generic"):
+            state = Path(directory)
+            install_example(state)
+            manual = load_config(state / "test-config.toml").manual
+            self.assertNotEqual(manual.platform_admin.password, "Ontology-WSL-Admin!")
+            self.assertNotEqual(manual.companies[0].admins[0].password, "Ontology-WSL-Company!")
+
     def test_empty_run_keeps_separate_private_credentials(self):
         from tempfile import TemporaryDirectory
 

@@ -1,0 +1,288 @@
+body {
+  margin: 0;
+  color: #182840;
+  background: #f3f6fb;
+}
+
+.workbench {
+  min-height: 100vh;
+}
+
+.workbench .topbar {
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: auto;
+  min-height: 64px;
+  padding: 10px 24px;
+  line-height: 1.35;
+  background: #fff;
+  border-bottom: 1px solid #dce6f3;
+}
+
+.brand, .header-actions, .company-switch, .account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brand-mark {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  font-size: 22px;
+  color: #fff;
+  background: #245bdc;
+  border-radius: 10px;
+}
+
+.brand strong {
+  font-size: 16px;
+  letter-spacing: .04em;
+}
+
+.brand div > span, .account div > span {
+  display: block;
+  font-size: 12px;
+  color: #52647f;
+}
+
+.header-actions {
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.company-switch .ant-select {
+  min-width: 181px;
+}
+
+.account {
+  padding-left: 16px;
+  border-left: 1px solid #dce6f3;
+}
+
+.account .ant-avatar {
+  color: #245bdc;
+  background: #edf3ff;
+}
+
+.sidebar .menu-title {
+  padding: 18px 17px 9px;
+  color: #b6c6df;
+  font-size: 12px;
+}
+
+.sidebar.ant-layout-sider-collapsed .menu-title {
+  visibility: hidden;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.menu-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.menu-count {
+  padding: 0 6px;
+  color: #edf3ff;
+  background: #365b93;
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.business-area {
+  min-width: 0;
+  background: #f3f6fb;
+}
+
+.workspace-tabs > .ant-tabs-nav {
+  margin-bottom: 0;
+  padding: 6px 19px 0;
+  background: #fff;
+}
+
+.workspace-tabs > .ant-tabs-content-holder {
+  padding: 24px;
+}
+
+.page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.page-heading h1 {
+  margin: 0;
+  color: #172840;
+  font-size: 28px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.page-heading p {
+  margin: 6px 0 0;
+  color: #52647f;
+}
+
+.tbox-grid, .abox-grid, .form-columns {
+  display: grid;
+  align-items: start;
+  gap: 14px;
+}
+
+.tbox-grid { grid-template-columns: minmax(170px, 1fr) minmax(0, 2.35fr); }
+.abox-grid { grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); }
+.form-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.abox-grid > *, .tbox-grid > * { min-width: 0; }
+
+.tbox-graph-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 29%);
+  gap: 14px;
+  align-items: start;
+}
+
+.tbox-graph-main { min-width: 0; }
+.tbox-graph-actions { margin-bottom: 12px; }
+.tbox-canvas {
+  display: grid;
+  place-items: center;
+  height: clamp(380px, 58vh, 680px);
+  overflow: hidden;
+  border: 1px solid #dbe4ef;
+  border-radius: 10px;
+  background: #f7faff;
+}
+
+.tbox-canvas .react-flow { width: 100%; height: 100%; }
+.tbox-class-node {
+  display: grid;
+  width: 192px;
+  min-height: 48px;
+  padding: 6px 12px;
+  border: 1px solid #adc0da;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 2px 6px #17284016;
+}
+
+.tbox-class-node-selected { border-color: #245bdc; box-shadow: 0 0 0 2px #245bdc30; }
+.tbox-node-title {
+  width: 100%;
+  overflow: hidden;
+  padding: 6px 0;
+  border: 0;
+  color: #172840;
+  background: transparent;
+  font: inherit;
+  font-weight: 650;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tbox-class-node .react-flow__handle { width: 12px; height: 12px; background: #245bdc; }
+.tbox-class-node ul, .tbox-attribute-list { margin: 8px 0 0; padding: 0; list-style: none; }
+.tbox-class-node ul { max-height: 118px; overflow: auto; }
+.tbox-class-node li, .tbox-attribute-list li { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.tbox-class-node li span:first-child { overflow-wrap: anywhere; }
+.tbox-class-node li span:last-child { flex-shrink: 0; color: #52647f; }
+.tbox-attribute-list li .ant-btn { height: auto; padding-inline: 0; white-space: normal; text-align: start; overflow-wrap: anywhere; }
+.tbox-edge-label {
+  position: absolute;
+  max-width: 148px;
+  overflow: hidden;
+  padding: 2px 8px;
+  border: 1px solid #c8d4e6;
+  border-radius: 12px;
+  color: #244368;
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.tbox-edge-label:hover { border-color: #245bdc; color: #245bdc; }
+.tbox-node-title:focus-visible, .tbox-edge-label:focus-visible { outline: 2px solid #245bdc; }
+.tbox-class-definition { overflow-wrap: anywhere; white-space: pre-wrap; }
+.tbox-term-choice { display: grid; gap: 6px; margin-bottom: 18px; }
+.tbox-form-notice { margin-bottom: 14px; }
+
+.abox-grid .ant-card-head-wrapper {
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-block: 8px;
+}
+
+.secondary-text, .source-cell {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.secondary-text { color: #51627b; }
+.table-link { padding-inline: 0; }
+.focused-fact td { background: #eef4ff; }
+.evidence { display: flex; }
+.answer { margin-top: 24px; }
+.workspace-loading { display: grid; place-items: center; padding: 48px; }
+.evidence h2 { margin: 0 0 6px; font-size: 17px; }
+.evidence blockquote {
+  margin: 0;
+  padding: 10px 12px;
+  color: #1d3765;
+  background: #ecf3ff;
+  border-left: 3px solid #245bdc;
+  border-radius: 0 6px 6px 0;
+}
+
+@media (max-width: 1120px) {
+  .abox-grid, .tbox-graph-layout { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 760px) {
+  .workbench .topbar { padding-inline: 14px; }
+  .header-actions { gap: 8px; }
+  .company-switch > span { display: none; }
+  .account { padding-left: 0; border: 0; }
+  .workspace-tabs > .ant-tabs-content-holder { padding: 14px; }
+  .tbox-grid, .form-columns { grid-template-columns: minmax(0, 1fr); }
+}
+.login-page {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 24px;
+  background: #f3f6fb;
+}
+
+.login-card {
+  width: min(100%, 384px);
+}
+
+.login-card .brand, .login-card .ant-alert {
+  margin-bottom: 20px;
+}
+.document-result-table {
+  border-collapse: collapse;
+  margin-block: 12px;
+}
+
+.document-result-table td {
+  border: 1px solid #d9e0e8;
+  padding: 6px 10px;
+}

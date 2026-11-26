@@ -135,6 +135,44 @@ entry = "tests.ontology.test_templates_tbox:tbox_revision"
 success = "修订冲突、逆向差异和在途快照实际断言通过，恢复检查完成。"
 
 [[case]]
+id = "tbox.graph_api"
+title = "企业 TBox 结构、IRI 和修订写入"
+tags = ["tbox"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+supporting_roles = ["buyer","supplier"]
+maintenance = ["database"]
+entry = "tests.ontology.test_tbox_graph:tbox_graph_api"
+success = "实际 API 结构回读、修订与企业隔离断言通过，测试数据恢复完成。"
+
+[[case]]
+id = "tbox.graph_import"
+title = "TBox 导入保留结构，撤回保护引用"
+tags = ["tbox"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+maintenance = ["database"]
+entry = "tests.ontology.test_tbox_graph:tbox_graph_import"
+success = "导入保留结构、受引用撤回被拒及整批撤回通过，测试数据恢复完成。"
+
+[[case]]
+id = "tbox.graph_browser"
+title = "Chrome 编辑企业 TBox 关系图与目录"
+tags = ["tbox","browser"]
+roles = ["buyer","supplier"]
+mode = "fixed"
+scope = "fixed"
+requires = []
+supporting_roles = ["platform","buyer","supplier"]
+maintenance = ["database"]
+entry = "tests.ontology.test_tbox_graph:tbox_graph_browser"
+success = "Chrome 关系图写入、版本冲突、企业切换及测试数据恢复通过。"
+
+[[case]]
 id = "document.upload"
 title = "异步 PDF 上传、解析页表、原件一致性与去重"
 tags = ["document","upload"]

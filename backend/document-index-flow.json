@@ -1,0 +1,45 @@
+{
+  "description": "企业原文检索的独立向量接口",
+  "blueprint": {},
+  "parameters": {
+    "embeddings-model": {
+      "advanced": true,
+      "description": "Embeddings model",
+      "order": 5,
+      "type": "embeddings-model"
+    }
+  },
+  "interfaces": {
+    "document-embeddings": {
+      "request": "request:tg:document-embeddings:{workspace}:{id}",
+      "response": "response:tg:document-embeddings:{workspace}:{id}"
+    },
+    "document-embeddings-store": {
+      "flow": "flow:tg:document-embeddings-store:{workspace}:{id}"
+    },
+    "embeddings": {
+      "request": "request:tg:embeddings:{workspace}:{id}",
+      "response": "response:tg:embeddings:{workspace}:{id}"
+    }
+  },
+  "flow": {
+    "doc-embeddings-query:{id}": {
+      "topics": {
+        "request": "request:tg:document-embeddings:{workspace}:{id}",
+        "response": "response:tg:document-embeddings:{workspace}:{id}"
+      }
+    },
+    "doc-embeddings-write:{id}": {
+      "topics": {
+        "input": "flow:tg:document-embeddings-store:{workspace}:{id}"
+      }
+    },
+    "embeddings:{id}": {
+      "parameters": {"model": "{embeddings-model}"},
+      "topics": {
+        "request": "request:tg:embeddings:{workspace}:{id}",
+        "response": "response:tg:embeddings:{workspace}:{id}"
+      }
+    }
+  }
+}

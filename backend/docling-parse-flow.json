@@ -1,0 +1,19 @@
+{
+  "description": "企业资料库隔离解析",
+  "blueprint": {},
+  "parameters": {},
+  "interfaces": {
+    "document-load": {
+      "flow": "flow:tg:document-load:{workspace}:{id}"
+    }
+  },
+  "flow": {
+    "ontology-docling-jobs:{id}": {
+      "topics": {
+        "input": "flow:tg:document-load:{workspace}:{id}",
+        "librarian-request": "request:tg:librarian:{workspace}",
+        "librarian-response": "response:tg:librarian:{workspace}"
+      }
+    }
+  }
+}

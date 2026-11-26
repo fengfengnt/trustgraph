@@ -1,0 +1,74 @@
+name: yunhezhiyuan-ontology
+
+x-application: &application
+  image: "yunhezhiyuan-ontology-backend:${ONTOLOGY_VERSION:-test-local}"
+  profiles: [application]
+  restart: unless-stopped
+  networks: [ontology-test]
+  env_file:
+    - path: "${ONTOLOGY_TEST_STATE_DIR:?}/manual.env"
+      format: raw
+
+services:
+  manual-api:
+    <<: *application
+    command: [python, -m, uvicorn, "main:app", --host, "0.0.0.0", --port, "18090", --ws, none, --proxy-headers, "--forwarded-allow-ips=*"]
+    mem_limit: 768m
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:18090/openapi.json', timeout=3).close()"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  manual-worker:
+    <<: *application
+    command: [python, -m, document_worker]
+    mem_limit: 512m
+    depends_on:
+      manual-api:
+        condition: service_healthy
+
+  ingress:
+    image: "yunhezhiyuan-ontology-frontend:${ONTOLOGY_VERSION:-test-local}"
+    profiles: [application]
+    restart: unless-stopped
+    mem_limit: 96m
+    networks: [ontology-test]
+    volumes:
+      - "./nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+      - "${ONTOLOGY_TLS_DIR:-/etc/ssl}/lvh.me.crt:/etc/nginx/ssl/lvh.me.crt:ro"
+      - "${ONTOLOGY_TLS_DIR:-/etc/ssl}/lvh.me.key:/etc/nginx/ssl/lvh.me.key:ro"
+    healthcheck:
+      test: [CMD, nginx, -t]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  postgres:
+    image: postgres:17@sha256:3b0cda93be7c8dba2ed484d19393d93845dc3dafb88973e248ba8e6d99d784e1
+    restart: unless-stopped
+    networks: [ontology-test]
+    mem_limit: 512m
+    environment:
+      POSTGRES_PASSWORD: "${ONTOLOGY_POSTGRES_PASSWORD:?}"
+      ONTOLOGY_MANUAL_DB_PASSWORD: "${ONTOLOGY_MANUAL_DB_PASSWORD:?}"
+      ONTOLOGY_AUTO_DB_PASSWORD: "${ONTOLOGY_AUTO_DB_PASSWORD:?}"
+    volumes:
+      - ontology-test-postgres:/var/lib/postgresql/data
+      - ./trustgraph/postgres-init.sql:/docker-entrypoint-initdb.d/01-ontology.sql:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$ONTOLOGY_MANUAL_DB_PASSWORD" psql -h 127.0.0.1 -U ontology_manual -d ontology_manual -XqtAc 'SELECT 1' >/dev/null
+          && PGPASSWORD="$$ONTOLOGY_AUTO_DB_PASSWORD" psql -h 127.0.0.1 -U ontology_auto -d ontology_auto -XqtAc 'SELECT 1' >/dev/null
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+networks:
+  ontology-test: {}
+
+volumes:
+  ontology-test-postgres: {}
