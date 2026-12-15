@@ -14,7 +14,7 @@ from . registry_endpoint import RegistryRoutedVariableEndpoint
 
 from .. audit import audit_request_id_key, audit_capability_key, audit_workspace_key
 from .. capabilities import PUBLIC, AUTHENTICATED, auth_failure, workspace_not_found
-from .. registry import lookup as _registry_lookup, RequestContext, ResourceLevel
+from .. registry import lookup as _registry_lookup, resolve_capability, RequestContext, ResourceLevel
 
 from .. dispatch.manager import DispatcherManager
 
@@ -74,12 +74,15 @@ class _RoutedVariableEndpoint:
             )
             resource = op.extract_resource(ctx)
             parameters = op.extract_parameters(ctx)
+            capability = resolve_capability(
+                op, data if isinstance(data, dict) else {},
+            )
             await self.auth.authorise(
-                identity, op.capability, resource, parameters,
+                identity, capability, resource, parameters,
                 request_id=request.get(audit_request_id_key, ''),
                 client_ip=self.auth._extract_client_ip(request),
             )
-            request[audit_capability_key] = op.capability
+            request[audit_capability_key] = capability
 
             workspace = resource.get("workspace")
             assert workspace is not None, \
@@ -89,6 +92,14 @@ class _RoutedVariableEndpoint:
                 raise workspace_not_found()
 
             flow = resource.get("flow", "")
+
+            # SECURITY: strip caller-supplied user-context to prevent
+            # privilege escalation via forged roles/authorities.
+            # Only the gateway may set this, from the signed identity.
+            if isinstance(data, dict):
+                data.pop("user-context", None)
+                if identity.user_context is not None:
+                    data["user-context"] = identity.user_context
 
             async def responder(x, fin):
                 pass
@@ -156,12 +167,13 @@ class _RoutedSocketEndpoint:
         try:
             resource = op.extract_resource(ctx)
             parameters = op.extract_parameters(ctx)
+            capability = resolve_capability(op, {})
             await self.auth.authorise(
-                identity, op.capability, resource, parameters,
+                identity, capability, resource, parameters,
                 request_id=request.get(audit_request_id_key, ''),
                 client_ip=self.auth._extract_client_ip(request),
             )
-            request[audit_capability_key] = op.capability
+            request[audit_capability_key] = capability
 
             workspace = resource.get("workspace")
             assert workspace is not None, \
@@ -186,7 +198,7 @@ class _RoutedSocketEndpoint:
             endpoint_path=self.path,
             auth=self.auth,
             dispatcher=resolved_dispatcher,
-            capability=op.capability,
+            capability=capability,
             in_band_auth=True,
         )
         return await ws_ep.handle(request)
@@ -318,6 +330,7 @@ class EndpointManager:
                 method="GET",
                 dispatcher=dispatcher_manager.dispatch_document_stream(),
                 capability="documents:read",
+                registry_key="document-stream",
             ),
         ]
 

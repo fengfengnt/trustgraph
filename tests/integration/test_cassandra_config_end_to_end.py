@@ -44,7 +44,7 @@ class TestEndToEndConfigurationFlow:
             mock_message.triples = []
 
             # Mock collection_exists to return True
-            with patch('trustgraph.direct.cassandra_kg.KnowledgeGraph.collection_exists', return_value=True):
+            with patch('trustgraph.direct.cassandra_kg.EntityCentricKnowledgeGraph.collection_exists', return_value=True):
                 # This should create TrustGraph with environment config
                 await processor.store_triples('test_user', mock_message)
             
@@ -148,7 +148,7 @@ class TestConfigurationPriorityEndToEnd:
             mock_message.triples = []
 
             # Mock collection_exists to return True
-            with patch('trustgraph.direct.cassandra_kg.KnowledgeGraph.collection_exists', return_value=True):
+            with patch('trustgraph.direct.cassandra_kg.EntityCentricKnowledgeGraph.collection_exists', return_value=True):
                 await processor.store_triples('test_user', mock_message)
             
             # Should use CLI parameters, not environment
@@ -194,7 +194,7 @@ class TestConfigurationPriorityEndToEnd:
         from unittest.mock import AsyncMock
 
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_get_all = AsyncMock(return_value=[])
+        mock_tg_instance.get_all = AsyncMock(return_value=[])
         mock_kg_class.return_value = mock_tg_instance
 
         with patch.dict(os.environ, {}, clear=True):
@@ -208,6 +208,8 @@ class TestConfigurationPriorityEndToEnd:
             mock_query.o = None
             mock_query.g = None
             mock_query.limit = 100
+            mock_query.version = ""
+            mock_query.named_graph = ""
 
             await processor.query_triples('default_user', mock_query)
 
@@ -244,7 +246,7 @@ class TestNoBackwardCompatibilityEndToEnd:
         mock_message.triples = []
 
         # Mock collection_exists to return True
-        with patch('trustgraph.direct.cassandra_kg.KnowledgeGraph.collection_exists', return_value=True):
+        with patch('trustgraph.direct.cassandra_kg.EntityCentricKnowledgeGraph.collection_exists', return_value=True):
             await processor.store_triples('legacy_user', mock_message)
         
         # Should use defaults since old parameters are not recognized
@@ -302,7 +304,7 @@ class TestNoBackwardCompatibilityEndToEnd:
         mock_message.triples = []
 
         # Mock collection_exists to return True
-        with patch('trustgraph.direct.cassandra_kg.KnowledgeGraph.collection_exists', return_value=True):
+        with patch('trustgraph.direct.cassandra_kg.EntityCentricKnowledgeGraph.collection_exists', return_value=True):
             await processor.store_triples('precedence_user', mock_message)
         
         # Should use new parameters, not old ones
@@ -353,7 +355,7 @@ class TestMultipleHostsHandling:
         mock_message.triples = []
 
         # Mock collection_exists to return True
-        with patch('trustgraph.direct.cassandra_kg.KnowledgeGraph.collection_exists', return_value=True):
+        with patch('trustgraph.direct.cassandra_kg.EntityCentricKnowledgeGraph.collection_exists', return_value=True):
             await processor.store_triples('single_user', mock_message)
         
         # Single host should be converted to list

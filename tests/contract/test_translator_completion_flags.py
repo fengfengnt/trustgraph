@@ -8,7 +8,7 @@ based on message fields like end_of_stream and end_of_dialog.
 import pytest
 
 from trustgraph.schema import (
-    GraphRagResponse, DocumentRagResponse, AgentResponse, Error, Source
+    GraphRagResponse, DocumentRagResponse, MultiHopRagResponse, AgentResponse, Error, Source
 )
 from trustgraph.messaging import TranslatorRegistry
 
@@ -226,6 +226,54 @@ class TestRAGTranslatorCompletionFlags:
         assert response_dict["response"] == "Chunk 1"
         assert response_dict["end_of_stream"] is False
 
+    def test_multihop_rag_translator_is_final_with_end_of_session_true(self):
+        translator = TranslatorRegistry.get_response_translator("multihop-rag")
+        response = MultiHopRagResponse(
+            response="Combined evidence answer.",
+            end_of_stream=True,
+            end_of_session=True,
+            error=None,
+        )
+
+        response_dict, is_final = translator.encode_with_completion(response)
+
+        assert is_final is True
+        assert response_dict["response"] == "Combined evidence answer."
+        assert response_dict["end_of_session"] is True
+
+    def test_multihop_rag_translator_end_of_stream_not_final(self):
+        translator = TranslatorRegistry.get_response_translator("multihop-rag")
+        response = MultiHopRagResponse(
+            response="Final chunk",
+            message_type="chunk",
+            end_of_stream=True,
+            end_of_session=False,
+            error=None,
+        )
+
+        response_dict, is_final = translator.encode_with_completion(response)
+
+        assert is_final is False
+        assert response_dict["end_of_stream"] is True
+        assert response_dict["end_of_session"] is False
+
+    def test_multihop_rag_translator_error_is_final(self):
+        translator = TranslatorRegistry.get_response_translator("multihop-rag")
+        response = MultiHopRagResponse(
+            response=None,
+            error=Error(type="multihop-rag-error", message="retrieval failed"),
+            end_of_stream=True,
+            end_of_session=True,
+        )
+
+        response_dict, is_final = translator.encode_with_completion(response)
+
+        assert is_final is True
+        assert response_dict["error"] == {
+            "type": "multihop-rag-error",
+            "message": "retrieval failed",
+        }
+
 
 @pytest.mark.contract
 class TestAgentTranslatorCompletionFlags:
@@ -331,3 +379,29 @@ class TestAgentTranslatorCompletionFlags:
         # Assert
         assert is_final is True, "Streaming format must use end_of_dialog for is_final"
         assert response_dict["end_of_dialog"] is True
+
+    def test_agent_translator_encodes_error_type_and_message(self):
+        """
+        Test that an agent error is encoded with the Error schema's type and
+        message, which is the shape the API clients read.
+        """
+        # Arrange
+        translator = TranslatorRegistry.get_response_translator("agent")
+        response = AgentResponse(
+            end_of_message=True,
+            end_of_dialog=True,
+            error=Error(
+                type="agent-error",
+                message="Too many agent iterations",
+            ),
+        )
+
+        # Act
+        response_dict, is_final = translator.encode_with_completion(response)
+
+        # Assert
+        assert is_final is True
+        assert response_dict["error"] == {
+            "type": "agent-error",
+            "message": "Too many agent iterations",
+        }

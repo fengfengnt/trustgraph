@@ -16,6 +16,7 @@ from trustgraph.schema import Term, IRI, LITERAL
 from trustgraph.query.sparql.algebra import (
     evaluate, materialise, _query_pattern, _eval_bgp,
 )
+from trustgraph.query.sparql.parser import parse_sparql
 
 
 # --- Helpers ---
@@ -148,6 +149,7 @@ class TestQueryPattern:
             limit=100,
             collection="my-collection",
             user_context=None,
+            g=None,
         )
 
     @pytest.mark.asyncio
@@ -626,3 +628,278 @@ class TestEvaluate:
         solutions = await materialise("not a node", tc, collection="default")
 
         assert solutions == [{}]
+
+
+def make_graph(inner, graph_uri):
+    """Build a CompValue Graph node wrapping an inner pattern."""
+    node = CompValue("Graph")
+    node.p = inner
+    if isinstance(graph_uri, Variable):
+        node.term = graph_uri
+    elif isinstance(graph_uri, str):
+        node.term = URIRef(graph_uri)
+    else:
+        node.term = graph_uri
+    return node
+
+
+class TestGraphClause:
+    """Tests for GRAPH <iri> { ... } support."""
+
+    @pytest.mark.asyncio
+    async def test_graph_iri_passes_g_to_query(self):
+        """GRAPH <iri> should pass g=<iri> to the triples client."""
+        queries_issued = []
+
+        async def mock_query(**kwargs):
+            queries_issued.append(kwargs)
+            return [make_triple(iri("http://s"), iri("http://p"), lit("o"))]
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        bgp = make_bgp(
+            (Variable("s"), Variable("p"), Variable("o")),
+        )
+        tree = make_graph(bgp, "urn:graph:hr")
+
+        solutions = await materialise(tree, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert len(queries_issued) == 1
+        assert queries_issued[0]["g"] == "urn:graph:hr"
+
+    @pytest.mark.asyncio
+    async def test_no_graph_clause_passes_g_none(self):
+        """Without a GRAPH clause, g should be None."""
+        queries_issued = []
+
+        async def mock_query(**kwargs):
+            queries_issued.append(kwargs)
+            return [make_triple(iri("http://s"), iri("http://p"), lit("o"))]
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        bgp = make_bgp(
+            (Variable("s"), Variable("p"), Variable("o")),
+        )
+
+        solutions = await materialise(bgp, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert queries_issued[0].get("g") is None
+
+    @pytest.mark.asyncio
+    async def test_different_graph_clauses_scope_independently(self):
+        """Two GRAPH clauses with different IRIs should query different
+        named graphs and join the results."""
+        hr_triple = make_triple(
+            iri("http://alice"), iri("http://name"), lit("Alice"),
+        )
+        finance_triple = make_triple(
+            iri("http://alice"), iri("http://budget"), lit("50000"),
+        )
+
+        async def mock_query(**kwargs):
+            g = kwargs.get("g")
+            if g == "urn:graph:hr":
+                return [hr_triple]
+            elif g == "urn:graph:finance":
+                return [finance_triple]
+            return []
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        bgp_hr = make_bgp(
+            (Variable("person"), URIRef("http://name"), Variable("name")),
+        )
+        bgp_finance = make_bgp(
+            (Variable("person"), URIRef("http://budget"), Variable("budget")),
+        )
+
+        tree = make_join(
+            make_graph(bgp_hr, "urn:graph:hr"),
+            make_graph(bgp_finance, "urn:graph:finance"),
+        )
+
+        solutions = await materialise(tree, tc, collection="default")
+
+        assert len(solutions) == 1
+        assert solutions[0]["name"].value == "Alice"
+        assert solutions[0]["budget"].value == "50000"
+
+    @pytest.mark.asyncio
+    async def test_graph_variable_enumerates_and_binds(self):
+        """GRAPH ?g should enumerate named graphs and bind ?g in solutions."""
+        queries_issued = []
+
+        async def mock_query(**kwargs):
+            queries_issued.append(kwargs)
+            return [make_triple(iri("http://s"), iri("http://p"), lit("o"))]
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        async def mock_version_map(collection, timeout=30):
+            return {"urn:graph:a": 1, "urn:graph:b": 2}
+
+        tc.version_map = mock_version_map
+
+        bgp = make_bgp(
+            (Variable("s"), Variable("p"), Variable("o")),
+        )
+        tree = make_graph(bgp, Variable("g"))
+
+        solutions = await materialise(tree, tc, collection="default")
+
+        assert len(solutions) == 3
+        bound_graphs = sorted(
+            sol["g"].iri if sol["g"].type == IRI else sol["g"].value
+            for sol in solutions
+        )
+        assert bound_graphs == ["", "urn:graph:a", "urn:graph:b"]
+
+        issued_graphs = sorted(q.get("g") for q in queries_issued)
+        assert issued_graphs == ["", "urn:graph:a", "urn:graph:b"]
+
+    @pytest.mark.asyncio
+    async def test_graph_does_not_leak_to_outer_patterns(self):
+        """Graph scope should not affect patterns outside the GRAPH clause."""
+        queries_issued = []
+
+        async def mock_query(**kwargs):
+            queries_issued.append(kwargs)
+            return [make_triple(iri("http://s"), iri("http://p"), lit("o"))]
+
+        tc = make_tc(query_side_effect=mock_query)
+
+        bgp_inner = make_bgp(
+            (Variable("s"), Variable("p"), Variable("o")),
+        )
+        bgp_outer = make_bgp(
+            (Variable("a"), Variable("b"), Variable("c")),
+        )
+
+        tree = make_join(
+            make_graph(bgp_inner, "urn:graph:scoped"),
+            bgp_outer,
+        )
+
+        await materialise(tree, tc, collection="default")
+
+        g_values = [q.get("g") for q in queries_issued]
+        assert "urn:graph:scoped" in g_values
+        assert None in g_values
+
+
+class TestAggregates:
+    """Aggregates over real parsed SPARQL, as the query service runs it."""
+
+    AGES = [
+        make_triple(iri("http://ex/p1"), iri("http://ex/age"), lit("10")),
+        make_triple(iri("http://ex/p2"), iri("http://ex/age"), lit("20")),
+        make_triple(iri("http://ex/p3"), iri("http://ex/age"), lit("30")),
+    ]
+
+    async def run(self, query, rows):
+        algebra = parse_sparql(query).algebra
+        return await materialise(
+            algebra, make_tc(query_return=rows), collection="default",
+        )
+
+    async def single_value(self, query, rows):
+        solutions = await self.run(query, rows)
+        assert len(solutions) == 1
+        return solutions[0]["n"].value
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate, expected", [
+        ("COUNT(*)", "3"),
+        ("COUNT(?s)", "3"),
+        ("COUNT(DISTINCT ?s)", "3"),
+        ("SUM(?a)", "60"),
+        ("AVG(?a)", "20.0"),
+        ("MIN(?a)", "10"),
+        ("MAX(?a)", "30"),
+    ])
+    async def test_aggregate_without_group_by(self, aggregate, expected):
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a }"
+        )
+        assert await self.single_value(query, self.AGES) == expected
+
+    @pytest.mark.asyncio
+    async def test_group_concat_without_group_by_lists_each_value_once(self):
+        query = (
+            'SELECT (GROUP_CONCAT(?a; SEPARATOR=" ") AS ?n) '
+            "WHERE { ?s <http://ex/age> ?a }"
+        )
+        value = await self.single_value(query, self.AGES)
+        assert sorted(value.split()) == ["10", "20", "30"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("aggregate", ["COUNT(*)", "COUNT(?s)"])
+    async def test_count_without_group_by_and_no_matches_is_zero(
+        self, aggregate,
+    ):
+        query = (
+            f"SELECT ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a }"
+        )
+        assert await self.single_value(query, []) == "0"
+
+    @pytest.mark.asyncio
+    async def test_count_with_group_by(self):
+        rows = self.AGES + [
+            make_triple(iri("http://ex/p1"), iri("http://ex/age"), lit("11")),
+        ]
+        query = (
+            "SELECT ?s (COUNT(*) AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a } GROUP BY ?s"
+        )
+        solutions = await self.run(query, rows)
+        counts = {sol["s"].iri: sol["n"].value for sol in solutions}
+        assert counts == {
+            "http://ex/p1": "2", "http://ex/p2": "1", "http://ex/p3": "1",
+        }
+
+    @pytest.mark.asyncio
+    async def test_group_by_with_no_matches_returns_no_rows(self):
+        query = (
+            "SELECT ?s (COUNT(*) AS ?n) "
+            "WHERE { ?s <http://ex/age> ?a } GROUP BY ?s"
+        )
+        assert await self.run(query, []) == []
+
+
+class TestGroupConcat:
+    """GROUP_CONCAT over real parsed SPARQL, as the query service runs it."""
+
+    NAMES = [
+        make_triple(iri("http://ex/p1"), iri("http://ex/name"), lit("a")),
+        make_triple(iri("http://ex/p1"), iri("http://ex/name"), lit("b")),
+    ]
+
+    async def concat(self, aggregate):
+        query = (
+            f"SELECT ?s ({aggregate} AS ?n) "
+            "WHERE { ?s <http://ex/name> ?v } GROUP BY ?s"
+        )
+        solutions = await materialise(
+            parse_sparql(query).algebra,
+            make_tc(query_return=self.NAMES),
+            collection="default",
+        )
+        assert len(solutions) == 1
+        return solutions[0]["n"].value
+
+    @pytest.mark.asyncio
+    async def test_default_separator_is_a_space(self):
+        assert await self.concat("GROUP_CONCAT(?v)") == "a b"
+
+    @pytest.mark.asyncio
+    async def test_explicit_separator(self):
+        assert await self.concat('GROUP_CONCAT(?v; SEPARATOR=", ")') == "a, b"
+
+    @pytest.mark.asyncio
+    async def test_empty_separator(self):
+        assert await self.concat('GROUP_CONCAT(?v; SEPARATOR="")') == "ab"

@@ -5,7 +5,9 @@ from .agent import AgentRequestTranslator, AgentResponseTranslator
 from .embeddings import EmbeddingsRequestTranslator, EmbeddingsResponseTranslator
 from .text_completion import TextCompletionRequestTranslator, TextCompletionResponseTranslator
 from .retrieval import DocumentRagRequestTranslator, DocumentRagResponseTranslator
+from .retrieval import MultiHopRagRequestTranslator, MultiHopRagResponseTranslator
 from .retrieval import GraphRagRequestTranslator, GraphRagResponseTranslator
+from .retrieval import GraphDiffRagRequestTranslator, GraphDiffRagResponseTranslator
 from .triples import TriplesQueryRequestTranslator, TriplesQueryResponseTranslator
 from .knowledge import KnowledgeRequestTranslator, KnowledgeResponseTranslator
 from .library import LibraryRequestTranslator, LibraryResponseTranslator
@@ -23,3 +25,7 @@ from .diagnosis import StructuredDataDiagnosisRequestTranslator, StructuredDataD
 from .reranker import RerankerRequestTranslator, RerankerResponseTranslator
 from .cloze import ClozeRequestTranslator, ClozeResponseTranslator
 from .decision_scoring import DecisionScoringRequestTranslator, DecisionScoringResponseTranslator
+from .document_decoder import DocumentDecoderRequestTranslator, DocumentDecoderResponseTranslator
+from .chunker import ChunkerRequestTranslator, ChunkerResponseTranslator
+from .extraction import ExtractionRequestTranslator, ExtractionResponseTranslator
+from .query_formulation import QueryFormulationRequestTranslator, QueryFormulationResponseTranslator

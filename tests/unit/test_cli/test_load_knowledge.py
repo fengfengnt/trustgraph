@@ -19,14 +19,15 @@ def sample_turtle_content():
     """Sample Turtle RDF content for testing."""
     return """
 @prefix ex: <http://example.org/> .
-@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix schema: <http://schema.org/> .
 
-ex:john foaf:name "John Smith" ;
-        foaf:age "30" ;
-        foaf:knows ex:mary .
+ex:john rdfs:label "John Smith" ;
+        schema:description "A test person" ;
+        ex:knows ex:mary .
 
-ex:mary foaf:name "Mary Johnson" ;
-        foaf:email "mary@example.com" .
+ex:mary rdfs:label "Mary Johnson" ;
+        rdfs:comment "Another test person" .
 """
 
 
@@ -97,10 +98,10 @@ class TestKnowledgeLoader:
             assert isinstance(triple.o, str)
 
     def test_load_entity_contexts_from_file_yields_literals_only(self, temp_turtle_file, knowledge_loader):
-        """Test that entity contexts are created only for literals."""
+        """Test that entity contexts are created only for whitelisted literal predicates."""
         contexts = list(knowledge_loader.load_entity_contexts_from_file(temp_turtle_file))
 
-        # Should have contexts for literal objects (foaf:name, foaf:age, foaf:email)
+        # Should have contexts for whitelisted predicates (rdfs:label, schema:description, rdfs:comment)
         assert len(contexts) > 0
 
         # Verify format: (entity, context, rdf_types) tuples
@@ -145,15 +146,16 @@ ex:mary ex:knows ex:bob .
         turtle_content = """
 @prefix ex: <http://example.org/> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 
 ex:john rdf:type ex:Person ;
         rdf:type ex:Employee ;
-        ex:name "John Smith" .
+        rdfs:label "John Smith" .
 
 ex:acme rdf:type ex:Company ;
-        ex:name "Acme Corp" .
+        rdfs:label "Acme Corp" .
 
-ex:thing ex:label "No type here" .
+ex:thing rdfs:label "No type here" .
 """
 
         with tempfile.NamedTemporaryFile(mode='w', suffix='.ttl', delete=False) as f:
@@ -237,7 +239,7 @@ class TestCLIArgumentParsing:
     """Test CLI argument parsing and main function."""
 
     @patch('trustgraph.cli.load_knowledge.KnowledgeLoader')
-    @patch('trustgraph.cli.load_knowledge.time.sleep')
+    @patch('trustgraph.cli.load_retry.time.sleep')
     def test_main_parses_args_correctly(self, mock_sleep, mock_loader_class):
         """Test that main() parses arguments correctly."""
         mock_loader_instance = MagicMock()
@@ -269,13 +271,14 @@ class TestCLIArgumentParsing:
             workspace='my-user',
             graph='',
             format='turtle',
+            context_predicates=None,
         )
 
         # Verify run was called
         mock_loader_instance.run.assert_called_once()
 
     @patch('trustgraph.cli.load_knowledge.KnowledgeLoader')
-    @patch('trustgraph.cli.load_knowledge.time.sleep')
+    @patch('trustgraph.cli.load_retry.time.sleep')
     def test_main_uses_defaults(self, mock_sleep, mock_loader_class):
         """Test that main() uses default values when not specified."""
         mock_loader_instance = MagicMock()
@@ -349,15 +352,17 @@ class TestErrorHandling:
             loader.run()
 
     @patch('trustgraph.cli.load_knowledge.KnowledgeLoader')
-    @patch('trustgraph.cli.load_knowledge.time.sleep')
+    @patch('trustgraph.cli.load_retry.time.sleep')
     @patch('builtins.print')  # Mock print to avoid output during tests
-    def test_main_retries_on_exception(self, mock_print, mock_sleep, mock_loader_class):
-        """Test that main() retries on exceptions."""
+    def test_main_retries_on_connection_error(self, mock_print, mock_sleep, mock_loader_class):
+        """Test that main() retries when the connection fails."""
         mock_loader_instance = MagicMock()
         mock_loader_class.return_value = mock_loader_instance
 
         # First call raises exception, second succeeds
-        mock_loader_instance.run.side_effect = [Exception("Test error"), None]
+        mock_loader_instance.run.side_effect = [
+            ConnectionRefusedError("Test error"), None,
+        ]
 
         test_args = [
             'tg-load-knowledge',
@@ -392,14 +397,16 @@ class TestDataValidation:
         Path(f.name).unlink(missing_ok=True)
 
     def test_turtle_with_mixed_literals_and_uris(self, knowledge_loader):
-        """Test handling of Turtle with mixed literal and URI objects."""
+        """Test that only whitelisted predicates produce entity contexts."""
         turtle_content = """
 @prefix ex: <http://example.org/> .
-ex:john ex:name "John Smith" ;
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix schema: <http://schema.org/> .
+ex:john rdfs:label "John Smith" ;
         ex:age "25" ;
         ex:knows ex:mary ;
-        ex:city "New York" .
-ex:mary ex:name "Mary Johnson" .
+        schema:description "A person" .
+ex:mary rdfs:label "Mary Johnson" .
 """
 
         with tempfile.NamedTemporaryFile(mode='w', suffix='.ttl', delete=False) as f:
@@ -408,16 +415,124 @@ ex:mary ex:name "Mary Johnson" .
 
             contexts = list(knowledge_loader.load_entity_contexts_from_file(f.name))
 
-            # Should have 4 entity contexts (for the 4 literals: "John Smith", "25", "New York", "Mary Johnson")
-            # URI ex:mary should be skipped
-            assert len(contexts) == 4
+            # Should have 3 entity contexts (rdfs:label x2, schema:description x1)
+            # ex:age "25" is excluded (not a whitelisted predicate)
+            # URI ex:mary object is excluded (not a literal)
+            assert len(contexts) == 3
 
-            # Verify all contexts are for literals (subjects should be URIs)
             context_values = [context for entity, context, rdf_types in contexts]
 
             assert "John Smith" in context_values
-            assert "25" in context_values
-            assert "New York" in context_values
+            assert "A person" in context_values
             assert "Mary Johnson" in context_values
+            assert "25" not in context_values
 
         Path(f.name).unlink(missing_ok=True)
+
+
+def _files(tmp_path, n):
+    files = []
+    for i in range(n):
+        f = tmp_path / f"part{i}.ttl"
+        f.write_text(
+            "@prefix ex: <http://example.org/> .\n"
+            "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+            f'ex:s{i} rdfs:label "Label {i}" .\n'
+        )
+        files.append(str(f))
+    return files
+
+
+class TestRetryAndResume:
+    """Bounded retries, and retries that continue where the load failed."""
+
+    @pytest.fixture
+    def bulk(self):
+        with patch('trustgraph.cli.load_knowledge.Api') as api_class:
+            bulk = MagicMock()
+            api_class.return_value.bulk.return_value = bulk
+            bulk.sent = []
+
+            def import_triples(flow, triples, metadata):
+                bulk.sent.append(("triples", list(triples)[0].s))
+
+            def import_entity_contexts(flow, contexts, metadata):
+                bulk.sent.append(("contexts", list(contexts)[0]["entity"]["i"]))
+
+            bulk.import_triples.side_effect = import_triples
+            bulk.import_entity_contexts.side_effect = import_entity_contexts
+            yield bulk
+
+    def test_steps_are_triples_then_contexts(self, tmp_path):
+        files = _files(tmp_path, 2)
+        loader = KnowledgeLoader(files=files, flow="f", collection="c",
+                                 document_id="d")
+        assert loader.steps() == [
+            ("triples", files[0]), ("triples", files[1]),
+            ("contexts", files[0]), ("contexts", files[1]),
+        ]
+
+    def test_run_skips_completed_steps(self, tmp_path, bulk):
+        files = _files(tmp_path, 2)
+        loader = KnowledgeLoader(files=files, flow="f", collection="c",
+                                 document_id="d")
+        loader.completed = 3
+
+        loader.run()
+
+        assert bulk.sent == [("contexts", "http://example.org/s1")]
+        assert loader.completed == 4
+
+    @patch('trustgraph.cli.load_retry.time.sleep')
+    def test_retry_resumes_at_the_failed_step(self, mock_sleep, tmp_path,
+                                              bulk):
+        files = _files(tmp_path, 2)
+        record = bulk.import_entity_contexts.side_effect
+        failed = []
+
+        def fail_once(flow, contexts, metadata):
+            if not failed:
+                failed.append(True)
+                raise ConnectionResetError("reset")
+            record(flow, contexts, metadata)
+
+        bulk.import_entity_contexts.side_effect = fail_once
+
+        with patch('sys.argv', ['tg-load-knowledge', '-i', 'd', *files]):
+            main()
+
+        # The triples are not sent again after the failure.
+        assert bulk.sent == [
+            ("triples", "http://example.org/s0"),
+            ("triples", "http://example.org/s1"),
+            ("contexts", "http://example.org/s0"),
+            ("contexts", "http://example.org/s1"),
+        ]
+        mock_sleep.assert_called_once_with(10)
+
+    @patch('trustgraph.cli.load_retry.time.sleep')
+    def test_permanent_error_exits_without_retrying(self, mock_sleep,
+                                                    tmp_path, bulk):
+        missing = str(tmp_path / "missing.ttl")
+
+        with patch('sys.argv', ['tg-load-knowledge', '-i', 'd', missing]):
+            with pytest.raises(SystemExit) as exit:
+                main()
+
+        assert exit.value.code == 1
+        mock_sleep.assert_not_called()
+
+    @patch('trustgraph.cli.load_retry.time.sleep')
+    def test_gives_up_after_max_retries(self, mock_sleep, tmp_path, bulk):
+        files = _files(tmp_path, 1)
+        bulk.import_triples.side_effect = ConnectionRefusedError("refused")
+
+        with patch('sys.argv', ['tg-load-knowledge', '-i', 'd',
+                                '--max-retries', '2', '--retry-delay', '1',
+                                *files]):
+            with pytest.raises(SystemExit) as exit:
+                main()
+
+        assert exit.value.code == 1
+        assert bulk.import_triples.call_count == 3
+        assert mock_sleep.call_args_list == [call(1), call(1)]

@@ -4,13 +4,19 @@ Loads triples and entity contexts into the knowledge graph.
 
 import argparse
 import os
-import time
+import sys
 import rdflib
 from typing import Iterator, Tuple
 
 from trustgraph.api import Api, Triple
 from trustgraph.api.types import Uri, Literal
 from trustgraph.log_level import LogLevel
+from trustgraph.cli.entity_contexts import (
+    extract_entity_contexts, DEFAULT_CONTEXT_PREDICATES,
+)
+from trustgraph.cli.load_retry import (
+    run_with_retries, DEFAULT_MAX_RETRIES, DEFAULT_RETRY_DELAY,
+)
 
 default_url = os.getenv("TRUSTGRAPH_URL", 'http://localhost:8888/')
 default_token = os.getenv("TRUSTGRAPH_TOKEN", None)
@@ -29,6 +35,7 @@ class KnowledgeLoader:
             token=None, workspace="default",
             graph="",
             format="turtle",
+            context_predicates=None,
     ):
         self.files = files
         self.flow = flow
@@ -39,6 +46,13 @@ class KnowledgeLoader:
         self.workspace = workspace
         self.graph = graph
         self.format = format
+        self.context_predicates = context_predicates
+        # The load is a list of steps (see steps()). completed is the number
+        # of steps fully sent; run() starts after them, so a retry does not
+        # send them again.
+        self.completed = 0
+        self.total_triples = 0
+        self.total_contexts = 0
 
     def _make_triple(self, s, p, o, graph=""):
         s_value = Uri(str(s))
@@ -76,8 +90,6 @@ class KnowledgeLoader:
     def load_entity_contexts_from_file(self, file):
         """Generator that yields (entity, context, rdf_types) tuples from a data file."""
 
-        RDF_TYPE = rdflib.RDF.type
-
         if self.format == "trig":
             ds = rdflib.Dataset()
             ds.parse(file, format="trig")
@@ -87,85 +99,104 @@ class KnowledgeLoader:
             g.parse(file, format="turtle")
             triples = list(g)
 
-        type_map = {}
-        for s, p, o in triples:
-            if p == RDF_TYPE and isinstance(o, rdflib.term.URIRef):
-                type_map.setdefault(str(s), []).append(str(o))
+        yield from extract_entity_contexts(
+            triples, context_predicates=self.context_predicates,
+        )
 
-        for s, p, o in triples:
-            if isinstance(o, rdflib.term.URIRef):
-                continue
-            entity = str(s)
-            yield (entity, str(o), type_map.get(entity, []))
+    def steps(self):
+        """The load in order: the triples of every file, then the entity
+        contexts of every file, as (kind, file) pairs."""
+        return (
+            [("triples", file) for file in self.files] +
+            [("contexts", file) for file in self.files]
+        )
+
+    def _metadata(self):
+        return {
+            "id": self.document_id,
+            "metadata": [],
+            "collection": self.collection
+        }
+
+    def _import_triples(self, bulk, file):
+        count = 0
+
+        def counting_triples():
+            nonlocal count
+            for triple in self.load_triples_from_file(file):
+                count += 1
+                yield triple
+
+        bulk.import_triples(
+            flow=self.flow,
+            triples=counting_triples(),
+            metadata=self._metadata(),
+        )
+        return count
+
+    def _import_entity_contexts(self, bulk, file):
+        count = 0
+
+        def entity_context_generator():
+            nonlocal count
+            for entity, context, rdf_types in self.load_entity_contexts_from_file(file):
+                count += 1
+                ent = {
+                    "entity": {"t": "i", "i": entity},
+                    "context": context,
+                }
+                if rdf_types:
+                    ent["rdf_type"] = rdf_types
+                yield ent
+
+        bulk.import_entity_contexts(
+            flow=self.flow,
+            contexts=entity_context_generator(),
+            metadata=self._metadata(),
+        )
+        return count
 
     def run(self):
-        """Load triples and entity contexts using Python API"""
+        """Load triples and entity contexts using Python API.
 
-        try:
-            api = Api(url=self.url, token=self.token, workspace=self.workspace)
-            bulk = api.bulk()
+        Steps already sent by an earlier call are skipped.
+        """
 
-            print("Loading triples...")
-            total_triples = 0
-            for file in self.files:
-                print(f"  Processing {file}...")
-                count = 0
+        api = Api(url=self.url, token=self.token, workspace=self.workspace)
+        bulk = api.bulk()
 
-                def counting_triples():
-                    nonlocal count
-                    for triple in self.load_triples_from_file(file):
-                        count += 1
-                        yield triple
+        steps = self.steps()
+        if self.completed:
+            print(f"Skipping {self.completed} of {len(steps)} step(s) "
+                  "already loaded")
 
-                bulk.import_triples(
-                    flow=self.flow,
-                    triples=counting_triples(),
-                    metadata={
-                        "id": self.document_id,
-                        "metadata": [],
-                        "collection": self.collection
-                    }
-                )
+        n_files = len(self.files)
+        start = self.completed
+
+        for index in range(start, len(steps)):
+            kind, file = steps[index]
+
+            if index == start or index == n_files:
+                print("Loading triples..." if kind == "triples"
+                      else "Loading entity contexts...")
+
+            print(f"  Processing {file}...")
+
+            if kind == "triples":
+                count = self._import_triples(bulk, file)
                 print(f"    Loaded {count} triples")
-                total_triples += count
-
-            print(f"Triples loaded. Total: {total_triples}")
-
-            print("Loading entity contexts...")
-            total_contexts = 0
-            for file in self.files:
-                print(f"  Processing {file}...")
-                count = 0
-
-                def entity_context_generator():
-                    nonlocal count
-                    for entity, context, rdf_types in self.load_entity_contexts_from_file(file):
-                        count += 1
-                        ent = {
-                            "entity": {"t": "i", "i": entity},
-                            "context": context,
-                        }
-                        if rdf_types:
-                            ent["rdf_type"] = rdf_types
-                        yield ent
-
-                bulk.import_entity_contexts(
-                    flow=self.flow,
-                    contexts=entity_context_generator(),
-                    metadata={
-                        "id": self.document_id,
-                        "metadata": [],
-                        "collection": self.collection
-                    }
-                )
+                self.total_triples += count
+            else:
+                count = self._import_entity_contexts(bulk, file)
                 print(f"    Loaded {count} entity contexts")
-                total_contexts += count
+                self.total_contexts += count
 
-            print(f"Entity contexts loaded. Total: {total_contexts}")
+            self.completed += 1
 
-        except Exception as e:
-            print(f"Error: {e}", flush=True)
-            raise
+            if index == n_files - 1:
+                print(f"Triples loaded. Total: {self.total_triples}")
+            if index == len(steps) - 1:
+                print(f"Entity contexts loaded. Total: {self.total_contexts}")
 
 def main():
 
@@ -224,6 +255,34 @@ def main():
     )
 
     parser.add_argument(
+        '--context-predicate',
+        action='append',
+        default=None,
+        dest='context_predicates',
+        help='Predicate IRI for entity context extraction (repeatable, '
+             'overrides defaults). Defaults: rdfs:label, rdfs:comment, '
+             'schema:description, dcterms:description, skos:prefLabel, '
+             'skos:altLabel',
+    )
+
+    parser.add_argument(
+        '--max-retries',
+        type=int,
+        default=DEFAULT_MAX_RETRIES,
+        help='Retries after a connection failure or timeout, counted '
+             'since the last step that finished; other errors are not '
+             f'retried (default: {DEFAULT_MAX_RETRIES})'
+    )
+
+    parser.add_argument(
+        '--retry-delay',
+        type=int,
+        default=DEFAULT_RETRY_DELAY,
+        help=f'Delay between retries in seconds '
+             f'(default: {DEFAULT_RETRY_DELAY})'
+    )
+
+    parser.add_argument(
         'files', nargs='+',
         help=f'Data files to load'
     )
@@ -234,32 +293,35 @@ def main():
         parser.error("--format trig and --graph are incompatible: "
                       "named graphs come from the TriG data")
 
-    while True:
+    context_preds = (
+        frozenset(args.context_predicates)
+        if args.context_predicates else None
+    )
 
-        try:
-            loader = KnowledgeLoader(
-                document_id=args.document_id,
-                url=args.api_url,
-                token=args.token,
-                flow=args.flow_id,
-                files=args.files,
-                collection=args.collection,
-                workspace=args.workspace,
-                graph=args.graph,
-                format=args.format,
-            )
+    loader = KnowledgeLoader(
+        document_id=args.document_id,
+        url=args.api_url,
+        token=args.token,
+        flow=args.flow_id,
+        files=args.files,
+        collection=args.collection,
+        workspace=args.workspace,
+        graph=args.graph,
+        format=args.format,
+        context_predicates=context_preds,
+    )
 
-            loader.run()
+    try:
+        run_with_retries(
+            loader,
+            max_retries=args.max_retries,
+            retry_delay=args.retry_delay,
+        )
+    except Exception as e:
+        print(f"Error: {e}", flush=True)
+        sys.exit(1)
 
-            print("Triples and entity contexts loaded.")
-            break
-
-        except Exception as e:
-
-            print("Exception:", e, flush=True)
-            print("Will retry...", flush=True)
-
-        time.sleep(10)
+    print("Triples and entity contexts loaded.")
 
 if __name__ == "__main__":
     main()

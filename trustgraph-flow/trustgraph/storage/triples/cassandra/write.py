@@ -169,22 +169,33 @@ class Processor(CollectionConfigHandler, TriplesStoreService):
 
         tg = await self._get_connection(workspace)
 
+        version_cache = {}
+
         for t in message.triples:
             s_val = get_term_value(t.s)
             p_val = get_term_value(t.p)
             o_val = get_term_value(t.o)
             g_val = t.g if t.g is not None else DEFAULT_GRAPH
 
+            if g_val not in version_cache:
+                version_cache[g_val] = (
+                    await tg.bootstrap_graph_version(
+                        message.metadata.collection, g_val
+                    )
+                )
+
             otype = get_term_otype(t.o)
             dtype = get_term_dtype(t.o)
             lang = get_term_lang(t.o)
 
-            await tg.async_insert(
+            await tg.insert(
                 message.metadata.collection,
                 s_val,
                 p_val,
                 o_val,
                 g=g_val,
+                version=version_cache[g_val],
+                is_deleted=False,
                 otype=otype,
                 dtype=dtype,
                 lang=lang,
@@ -197,11 +208,11 @@ class Processor(CollectionConfigHandler, TriplesStoreService):
 
             logger.info(f"Creating collection {collection} for workspace {workspace}")
 
-            exists = await tg.async_collection_exists(collection)
+            exists = await tg.collection_exists(collection)
             if exists:
                 logger.info(f"Collection {collection} already exists")
             else:
-                await tg.async_create_collection(collection)
+                await tg.create_collection(collection)
                 logger.info(f"Created collection {collection}")
 
         except Exception as e:
@@ -213,7 +224,7 @@ class Processor(CollectionConfigHandler, TriplesStoreService):
         try:
             tg = await self._get_connection(workspace)
 
-            await tg.async_delete_collection(collection)
+            await tg.delete_collection(collection)
             logger.info(f"Deleted all triples for collection {collection} from keyspace {workspace}")
 
         except Exception as e:

@@ -96,7 +96,8 @@ class TestCassandraStorageProcessor:
         """Test table switching logic when authentication is provided"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         processor = Processor(
@@ -112,7 +113,7 @@ class TestCassandraStorageProcessor:
 
         await processor.store_triples('user1', mock_message)
 
-        # Verify KnowledgeGraph was called with auth parameters
+        # Verify EntityCentricKnowledgeGraph was called with auth parameters
         mock_kg_class.assert_called_once_with(
             hosts=['cassandra'],  # Updated default
             keyspace='user1',
@@ -126,7 +127,8 @@ class TestCassandraStorageProcessor:
         """Test table switching logic when no authentication is provided"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         processor = Processor(taskgroup=taskgroup_mock)
@@ -138,7 +140,7 @@ class TestCassandraStorageProcessor:
 
         await processor.store_triples('user2', mock_message)
 
-        # Verify KnowledgeGraph was called without auth parameters
+        # Verify EntityCentricKnowledgeGraph was called without auth parameters
         mock_kg_class.assert_called_once_with(
             hosts=['cassandra'],  # Updated default
             keyspace='user2'
@@ -150,7 +152,8 @@ class TestCassandraStorageProcessor:
         """Test that TrustGraph is not recreated when table hasn't changed"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         processor = Processor(taskgroup=taskgroup_mock)
@@ -174,7 +177,8 @@ class TestCassandraStorageProcessor:
         """Test that triples are properly inserted into Cassandra"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         processor = Processor(taskgroup=taskgroup_mock)
@@ -214,14 +218,16 @@ class TestCassandraStorageProcessor:
         await processor.store_triples('user1', mock_message)
 
         # Verify both triples were inserted (with g=, otype=, dtype=, lang= parameters)
-        assert mock_tg_instance.async_insert.call_count == 2
-        mock_tg_instance.async_insert.assert_any_call(
+        assert mock_tg_instance.insert.call_count == 2
+        mock_tg_instance.insert.assert_any_call(
             'collection1', 'subject1', 'predicate1', 'object1',
-            g=DEFAULT_GRAPH, otype='l', dtype='', lang=''
+            g=DEFAULT_GRAPH, version=1, is_deleted=False,
+            otype='l', dtype='', lang=''
         )
-        mock_tg_instance.async_insert.assert_any_call(
+        mock_tg_instance.insert.assert_any_call(
             'collection1', 'subject2', 'predicate2', 'object2',
-            g=DEFAULT_GRAPH, otype='l', dtype='', lang=''
+            g=DEFAULT_GRAPH, version=1, is_deleted=False,
+            otype='l', dtype='', lang=''
         )
 
     @pytest.mark.asyncio
@@ -230,7 +236,8 @@ class TestCassandraStorageProcessor:
         """Test behavior when message has no triples"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         processor = Processor(taskgroup=taskgroup_mock)
@@ -243,7 +250,7 @@ class TestCassandraStorageProcessor:
         await processor.store_triples('user1', mock_message)
 
         # Verify no triples were inserted
-        mock_tg_instance.async_insert.assert_not_called()
+        mock_tg_instance.insert.assert_not_called()
 
     @pytest.mark.asyncio
     @patch('trustgraph.storage.triples.cassandra.write.EntityCentricKnowledgeGraph')
@@ -380,7 +387,8 @@ class TestCassandraStorageProcessor:
         """Test storing triples with special characters and unicode"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         processor = Processor(taskgroup=taskgroup_mock)
@@ -406,12 +414,14 @@ class TestCassandraStorageProcessor:
         await processor.store_triples('test_workspace', mock_message)
 
         # Verify the triple was inserted with special characters preserved
-        mock_tg_instance.async_insert.assert_called_once_with(
+        mock_tg_instance.insert.assert_called_once_with(
             'test_collection',
             'subject with spaces & symbols',
             'predicate:with/colons',
             'object with "quotes" and unicode: ñáéíóú',
             g=DEFAULT_GRAPH,
+            version=1,
+            is_deleted=False,
             otype='l',
             dtype='',
             lang=''
@@ -453,7 +463,8 @@ class TestCassandraPerformanceOptimizations:
         """Test that legacy mode still works with single table"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         with patch.dict('os.environ', {'CASSANDRA_USE_LEGACY': 'true'}):
@@ -465,7 +476,7 @@ class TestCassandraPerformanceOptimizations:
 
             await processor.store_triples('user1', mock_message)
 
-            # Verify KnowledgeGraph instance uses legacy mode
+            # Verify EntityCentricKnowledgeGraph instance uses legacy mode
             assert mock_tg_instance is not None
 
     @pytest.mark.asyncio
@@ -474,7 +485,8 @@ class TestCassandraPerformanceOptimizations:
         """Test that optimized mode uses multi-table schema"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         with patch.dict('os.environ', {'CASSANDRA_USE_LEGACY': 'false'}):
@@ -486,7 +498,7 @@ class TestCassandraPerformanceOptimizations:
 
             await processor.store_triples('user1', mock_message)
 
-            # Verify KnowledgeGraph instance is in optimized mode
+            # Verify EntityCentricKnowledgeGraph instance is in optimized mode
             assert mock_tg_instance is not None
 
     @pytest.mark.asyncio
@@ -495,7 +507,8 @@ class TestCassandraPerformanceOptimizations:
         """Test that all tables stay consistent during batch writes"""
         taskgroup_mock = MagicMock()
         mock_tg_instance = MagicMock()
-        mock_tg_instance.async_insert = AsyncMock()
+        mock_tg_instance.insert = AsyncMock()
+        mock_tg_instance.bootstrap_graph_version = AsyncMock(return_value=1)
         mock_kg_class.return_value = mock_tg_instance
 
         processor = Processor(taskgroup=taskgroup_mock)
@@ -520,10 +533,11 @@ class TestCassandraPerformanceOptimizations:
 
         await processor.store_triples('user1', mock_message)
 
-        # Verify insert was called for the triple (implementation details tested in KnowledgeGraph)
-        mock_tg_instance.async_insert.assert_called_once_with(
+        # Verify insert was called for the triple (implementation details tested in EntityCentricKnowledgeGraph)
+        mock_tg_instance.insert.assert_called_once_with(
             'collection1', 'test_subject', 'test_predicate', 'test_object',
-            g=DEFAULT_GRAPH, otype='l', dtype='', lang=''
+            g=DEFAULT_GRAPH, version=1, is_deleted=False,
+            otype='l', dtype='', lang=''
         )
 
     def test_environment_variable_controls_mode(self):
@@ -533,14 +547,14 @@ class TestCassandraPerformanceOptimizations:
         # Test legacy mode
         with patch.dict('os.environ', {'CASSANDRA_USE_LEGACY': 'true'}):
             processor = Processor(taskgroup=taskgroup_mock)
-            # Mode is determined in KnowledgeGraph initialization
+            # Mode is determined in EntityCentricKnowledgeGraph initialization
 
         # Test optimized mode
         with patch.dict('os.environ', {'CASSANDRA_USE_LEGACY': 'false'}):
             processor = Processor(taskgroup=taskgroup_mock)
-            # Mode is determined in KnowledgeGraph initialization
+            # Mode is determined in EntityCentricKnowledgeGraph initialization
 
         # Test default mode (optimized when env var not set)
         with patch.dict('os.environ', {}, clear=True):
             processor = Processor(taskgroup=taskgroup_mock)
-            # Mode is determined in KnowledgeGraph initialization
+            # Mode is determined in EntityCentricKnowledgeGraph initialization

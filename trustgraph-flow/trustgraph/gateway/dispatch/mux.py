@@ -5,7 +5,7 @@ import uuid
 import logging
 
 from ..capabilities import PUBLIC, AUTHENTICATED
-from ..registry import ResourceLevel
+from ..registry import ResourceLevel, resolve_capability
 
 # Module logger
 logger = logging.getLogger(__name__)
@@ -169,10 +169,13 @@ class Mux:
             try:
                 await enforce_workspace(data, self.identity, self.auth)
 
-                # Authorisation: capability sentinels short-circuit
-                # the regime call; capability strings go through
-                # authorise().
-                if op.capability not in (PUBLIC, AUTHENTICATED):
+                # Authorisation: resolve dynamic capabilities, then
+                # short-circuit sentinels; capability strings go
+                # through authorise().
+                capability = resolve_capability(
+                    op, inner if isinstance(inner, dict) else {},
+                )
+                if capability not in (PUBLIC, AUTHENTICATED):
                     if data.get("flow"):
                         resource = {
                             "workspace": data.get("workspace", ""),
@@ -201,7 +204,7 @@ class Mux:
                         parameters = op.extract_parameters(ctx)
 
                     await self.auth.authorise(
-                        self.identity, op.capability, resource, parameters,
+                        self.identity, capability, resource, parameters,
                     )
             except _web.HTTPNotFound:
                 await self.ws.send_json({
@@ -247,14 +250,18 @@ class Mux:
             ):
                 data["request"]["actor"] = self.identity.handle
 
-            if (
-                self.identity is not None
-                and self.identity.user_context is not None
-                and isinstance(data.get("request"), dict)
-            ):
-                data["request"]["user-context"] = (
-                    self.identity.user_context
-                )
+            # SECURITY: strip caller-supplied user-context to prevent
+            # privilege escalation via forged roles/authorities.
+            # Only the gateway may set this, from the signed identity.
+            if isinstance(data.get("request"), dict):
+                data["request"].pop("user-context", None)
+                if (
+                    self.identity is not None
+                    and self.identity.user_context is not None
+                ):
+                    data["request"]["user-context"] = (
+                        self.identity.user_context
+                    )
 
             await self.q.put((
                     data["id"],
@@ -276,28 +283,30 @@ class Mux:
 
     async def maybe_tidy_workers(self, workers):
 
-        while True:
+        if not workers:
+            return
 
-            try:
+        if not any(w.done() for w in workers):
+            await asyncio.wait(
+                workers,
+                timeout=WORKER_CLOSE_WAIT,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
 
-                await asyncio.wait_for(
-                    asyncio.shield(workers[0]),
-                    WORKER_CLOSE_WAIT
-                )
+        remaining = []
+        for worker in workers:
+            if worker.done():
+                if not worker.cancelled():
+                    exc = worker.exception()
+                    if exc is not None:
+                        logger.error(
+                            f"Worker task failed: {exc}",
+                            exc_info=(type(exc), exc, exc.__traceback__),
+                        )
+            else:
+                remaining.append(worker)
 
-                # worker[0] now stopped
-                # FIXME: Delete reference???
-
-                workers.pop(0)
-
-                if len(workers) == 0:
-                    break
-
-                # Loop iterates to try the next worker
-
-            except TimeoutError:
-                # worker[0] still running, move on
-                break
+        workers[:] = remaining
 
     async def start_request_task(
         self, ws, id, workspace, flow, svc, request, workers,
@@ -363,6 +372,8 @@ class Mux:
 
         while self.running.get():
 
+            request_id = None
+
             try:
 
                 if len(workers) > 0:
@@ -370,7 +381,7 @@ class Mux:
 
                 # Get next request on queue
                 item = await asyncio.wait_for(self.q.get(), 1)
-                id, workspace, flow, svc, request = item
+                request_id, workspace, flow, svc, request = item
 
             except TimeoutError:
                 continue
@@ -378,11 +389,14 @@ class Mux:
             except Exception as e:
                 # This is an internal working error, may not be recoverable
                 logger.error(f"Run prepare exception: {e}", exc_info=True)
-                await self.ws.send_json({
-                    "id": id,
-                    "error": {"message": str(e), "type": "error"},
-                    "complete": True,
-                })
+                if self.ws:
+                    error_resp = {
+                        "error": {"message": str(e), "type": "error"},
+                        "complete": True,
+                    }
+                    if request_id is not None:
+                        error_resp["id"] = request_id
+                    await self.ws.send_json(error_resp)
                 self.running.stop()
 
                 if self.ws:
@@ -394,16 +408,17 @@ class Mux:
             try:
 
                 await self.start_request_task(
-                    self.ws, id, workspace, flow, svc, request, workers
+                    self.ws, request_id, workspace, flow, svc, request, workers
                 )
 
             except Exception as e:
                 logger.error(f"Exception in mux: {e}", exc_info=True)
-                await self.ws.send_json({
-                    "id": id,
-                    "error": {"message": str(e), "type": "error"},
-                    "complete": True,
-                })
+                if self.ws:
+                    await self.ws.send_json({
+                        "id": request_id,
+                        "error": {"message": str(e), "type": "error"},
+                        "complete": True,
+                    })
 
         self.running.stop()
 

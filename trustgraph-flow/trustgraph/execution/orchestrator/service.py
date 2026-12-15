@@ -1,0 +1,796 @@
+"""
+Execution orchestrator.  Receives a goal, calls the planner to build a
+DAG, then executes steps as a streaming pipeline — step outputs stream
+directly into dependent step inputs as they're produced.  Terminal step
+output is forwarded to the caller as it arrives.
+"""
+
+import asyncio
+import json
+import logging
+import time
+import uuid
+from collections import defaultdict
+
+from jsonpath_ng import parse as jsonpath_parse
+
+from prometheus_client import Counter, Histogram
+
+from ... schema import (
+    OrchestratorRequest, OrchestratorResponse,
+    Error,
+)
+from ... base import (
+    FlowProcessor,
+    ConsumerSpec,
+    ProducerSpec,
+    PlannerClientSpec,
+    PolicyEngineClientSpec,
+    ActionClientSpec,
+    VerificationClientSpec,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def apply_output_transform(artifact_entry, transform):
+    """Apply an output transform to an artifact entry.
+
+    The transform maps JSONPath expressions to output field names,
+    producing a new artifact with the target type.  When the target
+    type is TextBlobArtifact, the mapped fields are JSON-serialised
+    into a text field so that downstream text-consuming handlers
+    can parse them.
+    """
+    source = artifact_entry.get("artifact", artifact_entry)
+    mapping = transform.get("mapping", {})
+    target_type = transform.get("to", "SimpleRecordArtifact")
+
+    result = {}
+    for field_name, path_expr in mapping.items():
+        matches = jsonpath_parse(path_expr).find(source)
+        if matches:
+            result[field_name] = matches[0].value
+
+    return {
+        "artifact-type": target_type,
+        "artifact": result,
+    }
+
+
+def apply_input_transform(transform, buffers):
+    """Assemble a merged artifact from buffered virtual port data.
+
+    Each field in the transform pulls a value from a virtual port's
+    buffered artifact, optionally via a JSONPath expression.  The
+    result is a SimpleRecordArtifact.
+    """
+    fields = transform.get("fields", {})
+    result = {}
+
+    for field_name, field_def in fields.items():
+        from_port = field_def["from-port"]
+        artifact = buffers.get(from_port)
+        if artifact is None:
+            continue
+
+        path = field_def.get("path")
+        if path:
+            matches = jsonpath_parse(path).find(artifact)
+            result[field_name] = matches[0].value if matches else None
+        elif isinstance(artifact, dict):
+            result[field_name] = artifact.get(field_name, artifact)
+        else:
+            result[field_name] = artifact
+
+    return {
+        "artifact-type": "SimpleRecordArtifact",
+        "artifact": result,
+    }
+
+
+default_ident = "orchestrator"
+default_concurrency = 5
+
+
+class Processor(FlowProcessor):
+
+    def __init__(self, **params):
+
+        concurrency = params.get("concurrency", default_concurrency)
+
+        super(Processor, self).__init__(**params)
+
+        self.workflows = {}
+
+        self.register_config_handler(
+            self.on_workflow_config,
+            types=["workflow"],
+        )
+
+        self.register_specification(
+            ConsumerSpec(
+                name="request",
+                schema=OrchestratorRequest,
+                handler=self.on_request,
+                concurrency=concurrency,
+            )
+        )
+
+        self.register_specification(
+            ProducerSpec(
+                name="response",
+                schema=OrchestratorResponse,
+            )
+        )
+
+        self.register_specification(
+            PlannerClientSpec(
+                request_name="planner-request",
+                response_name="planner-response",
+            )
+        )
+
+        self.register_specification(
+            PolicyEngineClientSpec(
+                request_name="policy-request",
+                response_name="policy-response",
+                optional=True,
+            )
+        )
+
+        self.register_specification(
+            ActionClientSpec(
+                request_name="action-request",
+                response_name="action-response",
+            )
+        )
+
+        self.register_specification(
+            VerificationClientSpec(
+                request_name="verification-request",
+                response_name="verification-response",
+                optional=True,
+            )
+        )
+
+        if not hasattr(__class__, "orchestrator_duration_metric"):
+            from ... base.metrics import BUCKETS_LLM
+            __class__.orchestrator_duration_metric = Histogram(
+                'tg_orchestrator_duration_seconds',
+                'Orchestrator total execution latency',
+                ["processor"],
+                buckets=BUCKETS_LLM,
+            )
+            __class__.step_duration_metric = Histogram(
+                'tg_orchestrator_step_duration_seconds',
+                'Orchestrator per-step latency',
+                ["processor", "capability"],
+                buckets=BUCKETS_LLM,
+            )
+            __class__.step_count_metric = Counter(
+                'tg_orchestrator_step_total',
+                'Steps executed',
+                ["processor", "status"],
+            )
+            __class__.plan_fail_metric = Counter(
+                'tg_orchestrator_plan_fail_total',
+                'Plans that failed',
+                ["processor", "reason"],
+            )
+
+    async def on_workflow_config(self, workspace, config, version):
+
+        logger.info(
+            f"Loading workflows for workspace {workspace} "
+            f"(version {version})"
+        )
+
+        wf_config = config.get("workflow", {})
+
+        workflows = {}
+        for key, value in wf_config.items():
+            try:
+                wf = json.loads(value)
+                workflows[key] = wf
+                logger.info(f"Loaded workflow '{key}'")
+            except (json.JSONDecodeError, TypeError) as e:
+                logger.error(
+                    f"Failed to load workflow '{key}': {e}"
+                )
+
+        self.workflows[workspace] = workflows
+
+        logger.info(
+            f"Orchestrator has {len(workflows)} workflows "
+            f"for workspace {workspace}"
+        )
+
+    async def on_request(self, msg, consumer, flow):
+
+        t0 = time.monotonic()
+
+        try:
+
+            request = msg.value()
+            response_id = msg.properties()["id"]
+
+            operation = request.operation or "plan-execute"
+
+            if operation == "execute-plan":
+                await self._on_execute_plan(
+                    request, response_id, flow, t0,
+                )
+            elif operation == "execute-workflow":
+                await self._on_execute_workflow(
+                    request, response_id, flow, t0,
+                )
+            else:
+                await self._on_new_goal(
+                    request, response_id, flow, t0,
+                )
+
+        except Exception as e:
+
+            logger.error(
+                f"Exception in orchestrator request handler: {e}",
+                exc_info=True,
+            )
+
+            try:
+                response_id = msg.properties().get("id", "")
+                await self._send_error(
+                    flow, response_id, "", "",
+                    "orchestrator-error", str(e),
+                )
+            except Exception:
+                logger.error("Failed to send error response", exc_info=True)
+
+    async def _on_execute_plan(self, request, response_id, flow, t0):
+
+        run_id = request.run_id or str(uuid.uuid4())
+
+        if not request.plan:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "invalid-request",
+                "execute-plan requires a 'plan' field",
+            )
+            return
+
+        try:
+            parsed = json.loads(request.plan)
+        except (json.JSONDecodeError, TypeError) as e:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "invalid-request", f"Invalid plan JSON: {e}",
+            )
+            return
+
+        steps = parsed.get("steps", [])
+        bindings = parsed.get("bindings", {})
+
+        if request.bindings:
+            try:
+                bindings.update(json.loads(request.bindings))
+            except (json.JSONDecodeError, TypeError) as e:
+                await self._send_error(
+                    flow, response_id, run_id, "",
+                    "invalid-request",
+                    f"Invalid bindings JSON: {e}",
+                )
+                return
+
+        plan_id = str(uuid.uuid4())
+
+        logger.info(
+            f"Executing inline plan {plan_id}: {len(steps)} steps"
+        )
+
+        await self._execute_plan(
+            run_id, plan_id, response_id, steps, flow,
+            request.user_context, bindings=bindings,
+        )
+
+        duration = time.monotonic() - t0
+        __class__.orchestrator_duration_metric.labels(
+            processor=self.id,
+        ).observe(duration)
+
+    async def _on_execute_workflow(self, request, response_id, flow, t0):
+
+        run_id = request.run_id or str(uuid.uuid4())
+
+        if not request.workflow:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "invalid-request",
+                "execute-workflow requires a 'workflow' field",
+            )
+            return
+
+        workspace = flow.workspace
+        ws_workflows = self.workflows.get(workspace, {})
+        workflow = ws_workflows.get(request.workflow)
+
+        if workflow is None:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "workflow-not-found",
+                f"Workflow '{request.workflow}' not found "
+                f"in workspace '{workspace}'",
+            )
+            return
+
+        steps = workflow.get("steps", [])
+
+        if not steps:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "workflow-error",
+                f"Workflow '{request.workflow}' has no steps",
+            )
+            return
+
+        bindings = {}
+        if request.bindings:
+            try:
+                bindings = json.loads(request.bindings)
+            except (json.JSONDecodeError, TypeError) as e:
+                await self._send_error(
+                    flow, response_id, run_id, "",
+                    "invalid-request",
+                    f"Invalid bindings JSON: {e}",
+                )
+                return
+
+        plan_id = str(uuid.uuid4())
+
+        logger.info(
+            f"Executing workflow '{request.workflow}' as plan "
+            f"{plan_id}: {len(steps)} steps"
+        )
+
+        await self._execute_plan(
+            run_id, plan_id, response_id, steps, flow,
+            request.user_context, bindings=bindings,
+        )
+
+        duration = time.monotonic() - t0
+        __class__.orchestrator_duration_metric.labels(
+            processor=self.id,
+        ).observe(duration)
+
+    async def _on_new_goal(self, request, response_id, flow, t0):
+
+        run_id = request.run_id or str(uuid.uuid4())
+
+        logger.info(
+            f"Orchestrator request {run_id}: {request.goal[:80]}..."
+        )
+
+        planner = flow("planner-request")
+
+        planner_resp = await planner.plan(
+            run_id=run_id,
+            goal=request.goal,
+            user_context=request.user_context,
+        )
+
+        if not planner_resp.steps:
+            await self._send_error(
+                flow, response_id, run_id, "",
+                "planner-error", "Planner returned no steps",
+            )
+            return
+
+        plan_id = planner_resp.plan_id or str(uuid.uuid4())
+
+        logger.info(
+            f"Plan {plan_id} has {len(planner_resp.steps)} steps"
+        )
+
+        policy = flow("policy-request")
+        if policy:
+            policy_resp = await policy.evaluate(
+                run_id=run_id,
+                step_id="",
+                evaluation_type="plan-preflight",
+                subject={
+                    "type": "ExecutionPlan",
+                    "step-count": len(planner_resp.steps),
+                    "goal": request.goal,
+                },
+                user_context=request.user_context,
+            )
+
+            if policy_resp.verdict == "DENY":
+                __class__.plan_fail_metric.labels(
+                    processor=self.id, reason="policy-denied",
+                ).inc()
+                await self._send_error(
+                    flow, response_id, run_id, plan_id,
+                    "policy-denied",
+                    f"Plan denied by policy: {policy_resp.message}",
+                )
+                return
+
+        steps = []
+        for s in planner_resp.steps:
+            step = {
+                "step-id": s.step_id,
+                "capability": s.capability,
+                "action": s.action,
+                "depends-on": s.depends_on,
+                "params": s.params,
+            }
+            if s.output_transforms:
+                step["output-transforms"] = s.output_transforms
+            if s.input_transforms:
+                step["input-transforms"] = s.input_transforms
+            steps.append(step)
+
+        await self._execute_plan(
+            run_id, plan_id, response_id, steps, flow,
+            request.user_context,
+        )
+
+        duration = time.monotonic() - t0
+        __class__.orchestrator_duration_metric.labels(
+            processor=self.id,
+        ).observe(duration)
+
+    async def _execute_plan(
+        self, run_id, plan_id, response_id, steps, flow,
+        user_context, bindings=None,
+    ):
+
+        step_map = {s["step-id"]: s for s in steps}
+        terminal = self._find_terminal_steps(steps)
+
+        ref_edges = defaultdict(list)
+        step_ref_sources = defaultdict(dict)
+        literal_params = defaultdict(dict)
+        step_capabilities = {}
+        output_transforms = {}
+        input_transforms = {}
+        virtual_ports = {}
+        merge_buffers = defaultdict(dict)
+
+        for step in steps:
+            sid = step["step-id"]
+            step_capabilities[sid] = step.get("action", step["capability"])
+
+            for port, transform in step.get(
+                "output-transforms", {},
+            ).items():
+                output_transforms[(sid, port)] = transform
+
+            for real_port, transform in step.get(
+                "input-transforms", {},
+            ).items():
+                input_transforms[(sid, real_port)] = transform
+                for field_name, field_def in transform.get(
+                    "fields", {},
+                ).items():
+                    from_port = field_def["from-port"]
+                    virtual_ports[(sid, from_port)] = (
+                        sid, real_port, field_name,
+                    )
+
+            for port, value in step.get("params", {}).items():
+                if isinstance(value, str) and value.startswith("ref:"):
+                    parts = value[4:].split(":", 1)
+                    if len(parts) != 2:
+                        raise RuntimeError(
+                            f"Invalid ref parameter '{value}': "
+                            f"expected 'ref:STEP_ID:OUTPUT_NAME'"
+                        )
+                    src_step, src_output = parts
+                    ref_edges[(src_step, src_output)].append((sid, port))
+                    step_ref_sources[sid][port] = (src_step, src_output)
+                elif isinstance(value, str) and value.startswith("input:"):
+                    input_name = value[6:]
+                    if bindings and input_name in bindings:
+                        literal_params[sid][port] = bindings[input_name]
+                    else:
+                        raise RuntimeError(
+                            f"No binding for input '{input_name}' "
+                            f"referenced by step '{sid}' port '{port}'"
+                        )
+                elif isinstance(value, dict):
+                    literal_params[sid][port] = value
+                else:
+                    raise RuntimeError(
+                        f"Unexpected param value for '{port}': "
+                        f"expected artifact dict, ref: or "
+                        f"input: string, "
+                        f"got {type(value).__name__}"
+                    )
+
+        finalized = set()
+        seen_outputs = defaultdict(set)
+        terminal_done = set()
+        sessions = {}
+        policy = flow("policy-request")
+        action = flow("action-request")
+
+        async def send_orch_response(step_id, artifacts, is_final):
+            await flow("response").send(
+                OrchestratorResponse(
+                    run_id=run_id,
+                    plan_id=plan_id,
+                    step_id=step_id,
+                    artifacts=artifacts,
+                    is_final=is_final,
+                ),
+                properties={"id": response_id},
+            )
+
+        async def deliver_to_port(
+            target_sid, target_port, artifact_data, is_final,
+            artifact_type=None,
+        ):
+            """Send artifact to a port, buffering virtual ports for
+            input transforms and delivering the assembled artifact
+            when all fields are ready."""
+            vp = virtual_ports.get((target_sid, target_port))
+            if vp is None:
+                target_session = sessions.get(target_sid)
+                if target_session:
+                    await target_session.send_input(
+                        run_id=run_id,
+                        step_id=target_sid,
+                        capability=step_capabilities[target_sid],
+                        port=target_port,
+                        artifact=artifact_data,
+                        artifact_type=artifact_type,
+                        is_final=is_final,
+                        user_context=user_context,
+                    )
+                return
+
+            _, real_port, field_name = vp
+            merge_buffers[(target_sid, real_port)][field_name] = (
+                artifact_data
+            )
+
+            transform = input_transforms[(target_sid, real_port)]
+            needed = set(transform.get("fields", {}).keys())
+            have = set(merge_buffers[(target_sid, real_port)].keys())
+
+            if needed == have:
+                assembled = apply_input_transform(
+                    transform,
+                    merge_buffers[(target_sid, real_port)],
+                )
+                target_session = sessions.get(target_sid)
+                if target_session:
+                    await target_session.send_input(
+                        run_id=run_id,
+                        step_id=target_sid,
+                        capability=step_capabilities[target_sid],
+                        port=real_port,
+                        artifact=assembled.get("artifact", assembled),
+                        artifact_type=assembled.get("artifact-type"),
+                        is_final=True,
+                        user_context=user_context,
+                    )
+
+        async def run_step(step_id):
+            capability = step_capabilities[step_id]
+            t0 = time.monotonic()
+
+            if policy:
+                ingress = await policy.evaluate(
+                    run_id=run_id,
+                    step_id=step_id,
+                    evaluation_type="step-ingress",
+                    subject={
+                        "type": "Step",
+                        "capability": capability,
+                    },
+                    user_context=user_context,
+                )
+                if ingress.verdict == "DENY":
+                    raise RuntimeError(
+                        f"Step denied by ingress policy: "
+                        f"{ingress.message}"
+                    )
+
+            session = await action.open_session()
+            sessions[step_id] = session
+
+            try:
+                for port, entry in literal_params[step_id].items():
+                    artifact_data = (
+                        entry.get("artifact", entry)
+                        if isinstance(entry, dict) else entry
+                    )
+                    artifact_type = (
+                        entry.get("artifact-type")
+                        if isinstance(entry, dict) else None
+                    )
+                    await deliver_to_port(
+                        step_id, port, artifact_data, True,
+                        artifact_type=artifact_type,
+                    )
+
+                if not step_ref_sources[step_id]:
+                    await session.send_inputs_complete(
+                        run_id=run_id,
+                        step_id=step_id,
+                        capability=capability,
+                    )
+
+                async for resp in session.receive():
+                    if resp.error:
+                        raise RuntimeError(resp.error.message)
+
+                    artifacts = (
+                        json.loads(resp.artifacts)
+                        if resp.artifacts else {}
+                    )
+
+                    for output_name, entry in artifacts.items():
+
+                        seen_outputs[step_id].add(output_name)
+
+                        transform = output_transforms.get(
+                            (step_id, output_name),
+                        )
+                        if transform:
+                            entry = apply_output_transform(
+                                entry, transform,
+                            )
+                            artifacts[output_name] = entry
+
+                        targets = ref_edges.get(
+                            (step_id, output_name), [],
+                        )
+                        for target_sid, target_port in targets:
+                            artifact_data = entry.get(
+                                "artifact", entry,
+                            )
+                            await deliver_to_port(
+                                target_sid, target_port,
+                                artifact_data, resp.is_final,
+                                artifact_type=entry.get(
+                                    "artifact-type",
+                                ),
+                            )
+
+                    if step_id in terminal:
+                        if resp.is_final:
+                            terminal_done.add(step_id)
+                        is_plan_final = (terminal_done == terminal)
+                        await send_orch_response(
+                            step_id, artifacts, is_plan_final,
+                        )
+
+                    if resp.is_final:
+                        outputs_to_finalize = (
+                            set(artifacts.keys())
+                            or seen_outputs[step_id]
+                        )
+
+                        for output_name in outputs_to_finalize:
+                            finalized.add((step_id, output_name))
+
+                        for output_name in outputs_to_finalize:
+                            targets = ref_edges.get(
+                                (step_id, output_name), [],
+                            )
+                            for target_sid, _ in targets:
+                                all_done = all(
+                                    (src, out) in finalized
+                                    for _, (src, out)
+                                    in step_ref_sources[
+                                        target_sid
+                                    ].items()
+                                )
+                                if all_done:
+                                    await sessions[
+                                        target_sid
+                                    ].send_inputs_complete(
+                                        run_id=run_id,
+                                        step_id=target_sid,
+                                        capability=step_capabilities[
+                                            target_sid
+                                        ],
+                                    )
+
+                duration = time.monotonic() - t0
+                __class__.step_duration_metric.labels(
+                    processor=self.id, capability=capability,
+                ).observe(duration)
+                __class__.step_count_metric.labels(
+                    processor=self.id, status="completed",
+                ).inc()
+
+                logger.info(
+                    f"Step {step_id} ({capability}) completed "
+                    f"in {duration:.1f}s"
+                )
+
+            except Exception as e:
+                __class__.step_count_metric.labels(
+                    processor=self.id, status="failed",
+                ).inc()
+                logger.error(
+                    f"Step {step_id} ({capability}) failed: {e}"
+                )
+                raise
+
+            finally:
+                session = sessions.pop(step_id, None)
+                if session:
+                    session.close()
+
+        logger.info(
+            f"Executing plan {plan_id}: {len(steps)} steps, "
+            f"{len(terminal)} terminal"
+        )
+
+        try:
+            async with asyncio.TaskGroup() as tg:
+                for step in steps:
+                    tg.create_task(run_step(step["step-id"]))
+
+        except* Exception as eg:
+            __class__.plan_fail_metric.labels(
+                processor=self.id, reason="step-failed",
+            ).inc()
+
+            for session in sessions.values():
+                session.close()
+            sessions.clear()
+
+            messages = []
+            for exc in eg.exceptions:
+                messages.append(str(exc))
+
+            await self._send_error(
+                flow, response_id, run_id, plan_id,
+                "step-failed", "; ".join(messages),
+            )
+
+    def _find_terminal_steps(self, steps):
+        referenced = set()
+        for step in steps:
+            for dep in step.get("depends-on", []):
+                referenced.add(dep)
+            for value in step.get("params", {}).values():
+                if isinstance(value, str) and value.startswith("ref:"):
+                    parts = value[4:].split(":", 1)
+                    if len(parts) == 2:
+                        referenced.add(parts[0])
+        return {
+            step["step-id"] for step in steps
+            if step["step-id"] not in referenced
+        }
+
+    async def _send_error(
+        self, flow, response_id, run_id, plan_id, error_type, message,
+    ):
+
+        logger.error(f"Plan failed [{error_type}]: {message}")
+
+        response = OrchestratorResponse(
+            run_id=run_id,
+            plan_id=plan_id,
+            error=Error(type=error_type, message=message),
+            is_final=True,
+        )
+
+        await flow("response").send(
+            response, properties={"id": response_id},
+        )
+
+    @staticmethod
+    def add_args(parser):
+        FlowProcessor.add_args(parser)
+
+
+def run():
+    Processor.launch(default_ident, __doc__)

@@ -227,6 +227,41 @@ class AsyncSocketClient:
         finally:
             self._pending.pop(request_id, None)
 
+    async def _send_request_streaming_raw(self, service: str, flow: Optional[str], request: Dict[str, Any]):
+        """Send a request and yield raw response dicts."""
+        await self._ensure_connected()
+
+        request_id = self._next_request_id()
+        queue = asyncio.Queue()
+        self._pending[request_id] = queue
+
+        try:
+            message = {
+                "id": request_id,
+                "workspace": self.workspace,
+                "service": service,
+                "request": request
+            }
+            if flow:
+                message["flow"] = flow
+
+            await self._socket.send(json.dumps(message))
+
+            while True:
+                response = await queue.get()
+
+                if "error" in response:
+                    raise ApplicationException(response["error"])
+
+                if "response" in response:
+                    yield response["response"]
+
+                    if response.get("complete"):
+                        break
+
+        finally:
+            self._pending.pop(request_id, None)
+
     def _parse_chunk(self, resp: Dict[str, Any]):
         """Parse response chunk into appropriate type. Returns None for non-content messages."""
         message_type = resp.get("message_type")
@@ -437,6 +472,64 @@ class AsyncSocketFlowInstance:
             if hasattr(chunk, 'content'):
                 yield chunk.content
 
+    async def multihop_rag(
+        self,
+        query: str,
+        collection: str = "default",
+        doc_limit: int = 0,
+        fetch_limit: int = 0,
+        max_hops: int = 0,
+        total_doc_limit: int = 0,
+        streaming: bool = False,
+    ):
+        """Execute a MultiHop RAG query with optional streaming (single-hop in Part 1)."""
+        from .flow import build_multihop_rag_request
+
+        request = build_multihop_rag_request(
+            query=query,
+            collection=collection,
+            doc_limit=doc_limit,
+            fetch_limit=fetch_limit,
+            max_hops=max_hops,
+            total_doc_limit=total_doc_limit,
+            streaming=streaming,
+        )
+
+        if streaming:
+            return self._multihop_rag_streaming(request)
+
+        text_parts = []
+        async for resp in self.client._send_request_streaming_raw(
+            "multihop-rag", self.flow_id, request,
+        ):
+            if "error" in resp:
+                raise_from_error_dict(resp["error"])
+            msg_type = resp.get("message_type")
+            if msg_type == "explain":
+                continue
+            if msg_type != "end" and resp.get("response") is not None:
+                text_parts.append(resp["response"])
+            if resp.get("end_of_session"):
+                break
+        return "".join(text_parts)
+
+    async def _multihop_rag_streaming(self, request):
+        """Helper for streaming MultiHop RAG with strict error propagation."""
+        async for resp in self.client._send_request_streaming_raw(
+            "multihop-rag", self.flow_id, request,
+        ):
+            if "error" in resp:
+                raise_from_error_dict(resp["error"])
+            if resp.get("message_type") in ("explain", "end"):
+                if resp.get("end_of_session"):
+                    break
+                continue
+            text = resp.get("response")
+            if text is not None:
+                yield text
+            if resp.get("end_of_session"):
+                break
+
     async def prompt(self, id: str, variables: Dict[str, str], streaming: bool = False, **kwargs):
         """Execute prompt with optional streaming"""
         request = {
@@ -594,3 +687,111 @@ class AsyncSocketFlowInstance:
         request.update(kwargs)
 
         return await self.client._send_request("field-extraction", self.flow_id, request)
+
+    async def document_decode(self, document_id: str, mode: str = "page"):
+        """Decode a document from the librarian into sections.
+
+        Returns a list of section dicts with document_id, page,
+        and section_type.
+        """
+        request = {
+            "document_id": document_id,
+            "mode": mode,
+        }
+
+        sections = []
+        async for resp in self.client._send_request_streaming_raw(
+            "document-decode", self.flow_id, request,
+        ):
+            if resp.get("end_of_stream"):
+                break
+            if resp.get("error"):
+                err = resp["error"]
+                raise RuntimeError(
+                    f"{err.get('type', 'error')}: {err.get('message', '')}"
+                )
+            if resp.get("document_id"):
+                sections.append({
+                    "document_id": resp["document_id"],
+                    "page": resp.get("page", 0),
+                    "section_type": resp.get("section_type", "text"),
+                })
+
+        return sections
+
+    async def chunk(self, document_id: str, chunk_size: int = 0,
+                    chunk_overlap: int = 0):
+        """Chunk a document from the librarian.
+
+        Returns a list of chunk dicts with document_id, index,
+        char_offset, and char_length.
+        """
+        request = {
+            "document_id": document_id,
+            "chunk_size": chunk_size,
+            "chunk_overlap": chunk_overlap,
+        }
+
+        chunks = []
+        async for resp in self.client._send_request_streaming_raw(
+            "chunker", self.flow_id, request,
+        ):
+            if resp.get("end_of_stream"):
+                break
+            if resp.get("error"):
+                err = resp["error"]
+                raise RuntimeError(
+                    f"{err.get('type', 'error')}: {err.get('message', '')}"
+                )
+            if resp.get("document_id"):
+                chunks.append({
+                    "document_id": resp["document_id"],
+                    "index": resp.get("index", 0),
+                    "char_offset": resp.get("char_offset", 0),
+                    "char_length": resp.get("char_length", 0),
+                })
+
+        return chunks
+
+    async def extract(self, kind: str, text: str, document_id: str = "",
+                       ontology_ids: list[str] | None = None):
+        """Run extraction (definitions, relationships, or ontology).
+
+        Returns a dict with triples, entity_contexts, and
+        provenance_triples lists.
+        """
+        request = {
+            "text": text,
+            "document_id": document_id,
+            "ontology_ids": ontology_ids or [],
+        }
+
+        result = {
+            "triples": [],
+            "entity_contexts": [],
+            "provenance_triples": [],
+        }
+
+        async for resp in self.client._send_request_streaming_raw(
+            f"extract-{kind}", self.flow_id, request,
+        ):
+            if resp.get("error"):
+                err = resp["error"]
+                raise RuntimeError(
+                    f"{err.get('type', 'error')}: {err.get('message', '')}"
+                )
+            resp_kind = resp.get("kind", "")
+            if resp_kind == "triples":
+                result["triples"].extend(resp.get("triples", []))
+            elif resp_kind == "entity-contexts":
+                result["entity_contexts"].extend(
+                    resp.get("entity_contexts", [])
+                )
+            elif resp_kind == "provenance":
+                result["provenance_triples"].extend(
+                    resp.get("triples", [])
+                )
+            if resp.get("end_of_stream"):
+                break
+
+        return result
